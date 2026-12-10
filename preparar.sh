@@ -42,7 +42,8 @@ if [ "$NAME" != CAIXA ]; then
   fi
 fi
 
-# 3. grava o kit (cópia local; fallback curl do repo público)
+# 3. grava o kit (cópia local; fallback curl do repo público). Os .md vão junto
+# para o aparelho/agente (Codex, Claude) ler AGENTS.md e LEIA-ME.md no pendrive.
 put(){ # $1 = nome do arquivo
   if [ -f "$HERE/$1" ]; then
     cat "$HERE/$1" > "$DEST/$1" || { echo "  FALHOU: $DEST/$1"; return 1; }
@@ -52,7 +53,7 @@ put(){ # $1 = nome do arquivo
   chmod +x "$DEST/$1" 2>/dev/null
   echo "  gravado: $DEST/$1 ($(wc -c < "$DEST/$1") bytes, LF)"
 }
-for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js; do put "$f"; done
+for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js AGENTS.md CLAUDE.md LEIA-ME.md PROMPT.md README.md; do put "$f"; done
 
 # 4. token do GitHub (gh auth token) — fallback se habeas e scp falharem
 if command -v gh >/dev/null 2>&1; then
@@ -118,7 +119,7 @@ echo "Comandos do operador (quem roda na caixa não precisa ter GitHub):"
 echo "  1) sh preparar.sh                                  (neste Mac; já feito)"
 echo "  2) sh /media/\$USER/$NAME/coleta.sh --instalar      (na caixa, uma vez)"
 echo "  3) sh /media/\$USER/$NAME/coleta.sh                 (na caixa, coleta e sobe)"
-echo "  opcional: sh /media/\$USER/$NAME/coleta.sh --shell  (abre root + shell pra casa entrar)"
+echo "  opcional: sh /media/\$USER/$NAME/coleta.sh --shell  (abre acesso remoto pra casa entrar)"
 echo ""
 echo "Modo automático: depois do passo 2, plugou o CAIXA = coleta sozinha;"
 echo "espere o CAIXA-PRONTO.txt na raiz do pendrive (data, usuário, resultado, tar, destino, link)."

@@ -3,7 +3,7 @@
 # Dispara pelo udev (99-caixa.rules) com o devname, ou à mão:
 #   sh /media/$USER/CAIXA/auto.sh
 # Espera até 30 s o ponto de montagem, roda coleta.sh, faz sync, grava
-# CAIXA-PRONTO.txt na raiz do pendrive e tenta desligar/ejetar o device.
+# CAIXA-PRONTO.txt na raiz do pendrive e tenta desligar/ejetar o pendrive.
 # Para rodar de novo: apague CAIXA-PRONTO.txt e replugue (ou chame à mão).
 
 LABEL=CAIXA

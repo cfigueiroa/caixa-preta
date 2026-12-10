@@ -1,14 +1,14 @@
 #!/bin/sh
-# coleta.sh — coleta da caixa para a kit do app-alvo.
-# Roda em Ubuntu (caixa) e Android (toybox): shebang /bin/sh, sem bash.
+# coleta.sh — grava arquivos do aparelho no pendrive e envia para o
+# habeas.courses. Roda em Ubuntu e Android (toybox): shebang /bin/sh, sem bash.
 #
 #   sh coleta.sh                   # acha o pendrive e coleta
 #   sh coleta.sh /caminho          # força o caminho do pendrive/saída
 #   sh coleta.sh --instalar        # 1x: liga o modo automático (udev + auto.sh)
-#   sh coleta.sh --frida           # coleta frida + TLS em claro do portal (avisa se faltar)
-#   sh coleta.sh --heap            # coleta heap também (root para smaps)
+#   sh coleta.sh --frida           # instrumentação: grava o que o app fala na rede (avisa se faltar)
+#   sh coleta.sh --heap            # também grava informações de memória (administrador para smaps)
 #   sh coleta.sh --app             # abre o app antes (monkey + 20 s) e coleta com ele vivo
-#   sh coleta.sh --shell           # abre root + shell na caixa (ssh/tailscale/cloudflared)
+#   sh coleta.sh --shell           # abre acesso remoto na caixa (ssh; tailscale/cloudflared se houver)
 #   sh coleta.sh --no-push         # não sobe em lugar nenhum (fica só no pendrive)
 #   sh coleta.sh --token=ghp_xxx   # token do GitHub direto
 #   sh coleta.sh --url=https://x   # base do habeas (default https://habeas.courses)
@@ -154,37 +154,37 @@ PEND=${PEND%/}
 OUT=$PEND/CAIXA_$TS
 mkdir -p "$OUT" || { say "Não escrevi em $PEND"; exit 1; }
 say "SAÍDA: $OUT"
-if [ "$ANDROID" = 1 ]; then log "plataforma: android | root: ${SU:-não} | pendrive: $PEND"
-else log "plataforma: linux | root: ${SU:-não} | pendrive: $PEND"; fi
-# sonda o root uma vez: su/sudo sem tty falha agora e falharia em tudo depois
+if [ "$ANDROID" = 1 ]; then log "plataforma: android | administrador: ${SU:-não} | pendrive: $PEND"
+else log "plataforma: linux | administrador: ${SU:-não} | pendrive: $PEND"; fi
+# testa o administrador uma vez: su/sudo sem tty falha agora e falharia em tudo depois
 if [ -n "$SU" ]; then
   P=$(run "id -u 2>/dev/null" | tr -d '\r')
   if [ "$P" != 0 ]; then
-    log "  falta: root ($SU) não funcionou (sem tty?); sigo sem root"
+    log "  falta: administrador ($SU) não funcionou (sem tty?); sigo sem administrador"
     SU=""
   fi
 fi
 
-# ---------- 0. --shell: root + shell na caixa para a casa entrar ----------
+# ---------- 0. --shell: acesso remoto na caixa para a casa entrar ----------
 if [ "$SHELLSETUP" = 1 ]; then
-  say "ABRINDO ROOT + SHELL NA CAIXA"
+  say "ABRINDO ACESSO REMOTO NA CAIXA"
   SHELLOUT=$PEND/CAIXA-SHELL.txt
   if [ "$ANDROID" = 1 ]; then
     AID=$(run "id -u 2>/dev/null" | tr -d '\r')
     SPID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
     MODEL=$(run "getprop ro.product.model 2>/dev/null" | tr -d '\r')
     {
-      echo "metodo: adb + su"
+      echo "metodo: adb (se houver) + su"
       echo "modelo: ${MODEL:-desconhecido}"
-      echo "su: ${SU:-nao disponivel (ligue Depuracao USB/root nas Opcoes do desenvolvedor)}"
+      echo "su: ${SU:-nao disponivel (ligue Depuracao USB/administrador nas Opcoes do desenvolvedor)}"
       echo "uid via su: ${AID:-?}"
       echo "pidof $PKG: ${SPID:-app nao roda}"
       echo "comando: adb shell   # depois, na caixa: ${SU:-su} -c '<comando>'"
     } > "$SHELLOUT" 2>/dev/null
     if [ -n "$SU" ] && [ "$AID" = 0 ]; then
-      log "  shell: ok: adb + su confirmados ($SHELLOUT)"
+      log "  acesso: ok: adb + su confirmados ($SHELLOUT)"
     else
-      log "  shell: falta: su não confirmou root (adb ainda serve para o resto); $SHELLOUT"
+      log "  acesso: falta: su não confirmou administrador (adb ainda serve para o resto); $SHELLOUT"
     fi
   else
     ISUDO=""
@@ -192,9 +192,9 @@ if [ "$SHELLSETUP" = 1 ]; then
     if ! have sshd && [ ! -x /usr/sbin/sshd ]; then
       # shellcheck disable=SC2086
       if $ISUDO apt-get update -y >/dev/null 2>&1 && $ISUDO apt-get install -y openssh-server >/dev/null 2>&1; then
-        log "  shell: ok: openssh-server instalado"
+        log "  acesso: ok: openssh-server instalado"
       else
-        log "  shell: falta: apt-get install openssh-server falhou (sudo? sem rede?)"
+        log "  acesso: falta: apt-get install openssh-server falhou (sudo? sem rede?)"
       fi
     fi
     AUTHKEY=$PEND/authorized_keys.caixa
@@ -202,9 +202,9 @@ if [ "$SHELLSETUP" = 1 ]; then
       mkdir -p "$HOME/.ssh" 2>/dev/null && chmod 700 "$HOME/.ssh" 2>/dev/null
       cat "$AUTHKEY" >> "$HOME/.ssh/authorized_keys" 2>/dev/null
       chmod 600 "$HOME/.ssh/authorized_keys" 2>/dev/null
-      log "  shell: ok: authorized_keys.caixa gravada em ~/.ssh/authorized_keys"
+      log "  acesso: ok: authorized_keys.caixa gravada em ~/.ssh/authorized_keys"
     else
-      log "  shell: falta: authorized_keys.caixa ausente no pendrive"
+      log "  acesso: falta: authorized_keys.caixa ausente no pendrive"
     fi
     SVC=""
     for s in ssh sshd; do
@@ -212,19 +212,19 @@ if [ "$SHELLSETUP" = 1 ]; then
       $ISUDO systemctl enable --now "$s" >/dev/null 2>&1 && { SVC=$s; break; }
     done
     if [ -n "$SVC" ]; then
-      log "  shell: ok: systemctl enable --now $SVC"
+      log "  acesso: ok: systemctl enable --now $SVC"
     else
-      log "  shell: falta: systemctl enable --now ssh/sshd falhou"
+      log "  acesso: falta: systemctl enable --now ssh/sshd falhou"
     fi
     if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
-      log "  shell: ok: sudo já sem senha (ou já root)"
+      log "  acesso: ok: sudo já sem senha (ou já administrador)"
     else
       U=$(id -un)
       [ -f /etc/sudoers.d/caixa ] && cp /etc/sudoers.d/caixa /etc/sudoers.d/caixa.bak 2>/dev/null
       if $ISUDO sh -c "echo '$U ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/caixa && chmod 440 /etc/sudoers.d/caixa" 2>/dev/null; then
-        log "  shell: ok: /etc/sudoers.d/caixa ($U sem senha)"
+        log "  acesso: ok: /etc/sudoers.d/caixa ($U sem senha)"
       else
-        log "  shell: falta: gravar /etc/sudoers.d/caixa (sem sudo?)"
+        log "  acesso: falta: gravar /etc/sudoers.d/caixa (sem sudo?)"
       fi
     fi
     TUNNEL_URL=""
@@ -235,15 +235,15 @@ if [ "$SHELLSETUP" = 1 ]; then
         # shellcheck disable=SC2086
         if $ISUDO tailscale up --authkey="$TSKEY" >/dev/null 2>&1; then
           TUNNEL_URL=$($ISUDO tailscale ip -4 2>/dev/null | head -1)
-          log "  shell: ok: tailscale up (${TUNNEL_URL:-sem ip})"
+          log "  acesso: ok: tailscale up (${TUNNEL_URL:-sem ip})"
         else
-          log "  shell: falta: tailscale up falhou"
+          log "  acesso: falta: tailscale up falhou"
         fi
       else
-        log "  shell: falta: tailscale-authkey.txt ausente/vazio no pendrive"
+        log "  acesso: falta: tailscale-authkey.txt ausente/vazio no pendrive"
       fi
     else
-      log "  shell: tailscale ausente, tentando cloudflared"
+      log "  acesso: tailscale ausente, tentando cloudflared"
       CFB=cloudflared
       if ! have cloudflared; then
         CFB=/tmp/cloudflared
@@ -269,12 +269,12 @@ if [ "$SHELLSETUP" = 1 ]; then
           i=$((i + 1)); sleep 1
         done
         if [ -n "$TUNNEL_URL" ]; then
-          log "  shell: ok: cloudflared ($TUNNEL_URL, pid $CFPID)"
+          log "  acesso: ok: cloudflared ($TUNNEL_URL, pid $CFPID)"
         else
-          log "  shell: falta: cloudflared não publicou URL em 15s (veja .cloudflared.log, pid $CFPID)"
+          log "  acesso: falta: cloudflared não publicou URL em 15s (veja .cloudflared.log, pid $CFPID)"
         fi
       else
-        log "  shell: falta: cloudflared ausente e download falhou (sem tailscale nem cloudflared)"
+        log "  acesso: falta: cloudflared ausente e download falhou (sem tailscale nem cloudflared)"
       fi
     fi
     {
@@ -282,7 +282,7 @@ if [ "$SHELLSETUP" = 1 ]; then
       echo "usuario: $(id -un)"
       echo "porta: 22"
       have ip && { echo "ip:"; run "ip -4 addr" 2>/dev/null | sed 's/^/  /'; }
-      echo "tunel: ${TUNNEL_URL:-nenhum}"
+      echo "acesso remoto: ${TUNNEL_URL:-nenhum}"
       case "$TUNNEL_URL" in
         *trycloudflare.com) echo "ssh (via cloudflared, precisa cloudflared access ou proxy ssh):" ;
           echo "  ssh -o ProxyCommand='cloudflared access tcp --hostname $TUNNEL_URL' $(id -un)@localhost" ;;
@@ -290,7 +290,7 @@ if [ "$SHELLSETUP" = 1 ]; then
         *) echo "ssh: ssh $(id -un)@$TUNNEL_URL" ;;
       esac
     } > "$SHELLOUT" 2>/dev/null
-    log "  shell: ok: $SHELLOUT"
+    log "  acesso: ok: $SHELLOUT"
   fi
 fi
 
@@ -330,8 +330,8 @@ elif [ -d "$PEND/sdcard" ]; then
   BASES=$PEND/sdcard
 fi
 
-# ---------- 1. segredos (destravam os 430 blobs) ----------
-log "== 1. segredos =="
+# ---------- 1. arquivos do app (destravam os 430 blobs) ----------
+log "== 1. arquivos do app =="
 # shellcheck disable=SC2086
 for b in $BASES; do
   copy "$b/.properties" sdcard/
@@ -368,7 +368,7 @@ if [ "$ANDROID" = 1 ]; then
     copy "/data/data/$PKG" data/
     copy "/data/data/$PKG2" data/
   else
-    log "  falta: root (su) para /data/data/$PKG"
+    log "  falta: administrador (su) para /data/data/$PKG"
   fi
   PID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
   if [ -n "$PID" ]; then
@@ -400,7 +400,7 @@ if [ "$ANDROID" != 1 ]; then
       log "  ok: adb $s coletado"
     done
   else
-    log "  falta: adb (sem adb na box; waydroid/docker seguem pelo find acima)"
+    log "  falta: adb (se houver; sem adb na caixa; waydroid/docker seguem pelo find acima)"
   fi
 fi
 
@@ -446,13 +446,13 @@ if [ "$ANDROID" != 1 ]; then
     log "  falta: free e /proc/meminfo"
   fi
   sh_out "ps aux" ps.txt
-  if have docker; then sh_out "docker ps -a" docker-ps.txt; else log "  falta: docker (sem docker na box)"; fi
+  if have docker; then sh_out "docker ps -a" docker-ps.txt; else log "  falta: docker (sem docker na caixa)"; fi
   if have adb; then sh_out "adb version" adb.txt; else log "  falta: adb version"; fi
 fi
 
-# ---------- 4. frida (opcional: --frida) ----------
+# ---------- 4. instrumentação (opcional: --frida) ----------
 if [ "$FRIDA" = 1 ]; then
-  log "== 4. frida =="
+  log "== 4. instrumentação =="
   if have frida-ps; then
     sh_out "frida-ps -ai" frida-apps.txt
     sh_out "frida-ps -Uai" frida-usb-apps.txt
@@ -462,14 +462,15 @@ if [ "$FRIDA" = 1 ]; then
       log "  frida-server rodando (pid $FPID), mas frida-ps/frida-tools ausentes"
       log "  falta: frida-tools (pip install frida-tools) para listar apps/hooks"
     else
-      log "  falta: frida-server nem frida-ps — na box: su -c '/data/local/tmp/frida-server -D &'"
+      log "  falta: frida-server nem frida-ps — na caixa: su -c '/data/local/tmp/frida-server -D &'"
     fi
   fi
 fi
 
-# ---------- 4b. TLS em claro do portal (opcional: --frida com frida CLI) ----------
-# A rede do app e nativa (BoringSSL); o corpo do portal (portalCode, sn, slb,
-# startPlayLive) so sai em SSL_write/SSL_read. Grava portal-ssl.txt no resultado.
+# ---------- 4b. o que o app fala na rede (opcional: --frida com frida CLI) ----------
+# A rede do app e nativa (BoringSSL): o que o app fala (identificadores do
+# aparelho, slb, startPlayLive) so sai em SSL_write/SSL_read. Grava tudo em
+# portal-ssl.txt no resultado.
 FARGS=""; if [ "$FRIDA" = 1 ] && ! have frida && [ "$ANDROID" = 1 ]; then
   FS=$(run "ls /data/local/tmp/frida-server* 2>/dev/null | head -1" | tr -d '\r')
   if [ -n "$FS" ]; then
@@ -479,7 +480,7 @@ FARGS=""; if [ "$FRIDA" = 1 ] && ! have frida && [ "$ANDROID" = 1 ]; then
   fi
 fi
 if [ "$FRIDA" = 1 ] && have frida; then
-  log "== 4b. ssl do portal =="
+  log "== 4b. o que o app fala na rede =="
   FARGS="-H 127.0.0.1:27042"
   HOOK=$SELF/ssl-hook.js
   [ -f "$HOOK" ] || HOOK=/tmp/ssl-hook.js
@@ -498,26 +499,26 @@ if [ "$FRIDA" = 1 ] && have frida; then
   fi
 fi
 
-# ---------- 5. heap (opcional: --heap) ----------
+# ---------- 5. informações de memória (opcional: --heap) ----------
 if [ "$HEAP" = 1 ]; then
-  log "== 5. heap =="
+  log "== 5. informacoes de memoria =="
   if have dumpsys || [ "$ANDROID" = 1 ]; then
     run "dumpsys meminfo $PKG" > "$OUT/heap-meminfo.txt" 2>&1
     log "  ok: heap-meminfo.txt ($(wc -c < "$OUT/heap-meminfo.txt" 2>/dev/null) bytes)"
   else
-    log "  falta: dumpsys (heap só sai em Android ou com adb)"
+    log "  falta: dumpsys (informações de memória só saem em Android ou com adb (se houver))"
   fi
   HPID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
   if [ -n "$HPID" ] && [ -n "$SU" ]; then
     run "cat /proc/$HPID/smaps_rollup" > "$OUT/heap-smaps-rollup.txt" 2>&1 && log "  ok: heap-smaps-rollup.txt"
     run "cat /proc/$HPID/smaps" > "$OUT/heap-smaps.txt" 2>&1 && log "  ok: heap-smaps.txt"
   else
-    log "  falta: root + pid do app ($PKG) para /proc/<pid>/smaps — heap detalhado (pidof vazio ou sem root)"
+    log "  falta: administrador + pid do app ($PKG) para /proc/<pid>/smaps — memória detalhada (pidof vazio ou sem administrador)"
   fi
 fi
 
-# ---------- 6. APKs ----------
-log "== 6. APKs =="
+# ---------- 6. pacotes do app (.apk) ----------
+log "== 6. pacotes do app =="
 mkdir -p "$OUT/apks"
 if [ "$ANDROID" = 1 ]; then
   for p in "$PKG" "$PKG2"; do
@@ -533,8 +534,8 @@ else
   [ -n "$(ls -A "$OUT/apks" 2>/dev/null)" ] || log "  falta: nenhum .apk do app encontrado"
 fi
 
-# ---------- 7. manifesto + tar ----------
-log "== 7. manifesto =="
+# ---------- 7. lista de arquivos com somas + tar ----------
+log "== 7. lista de arquivos com somas =="
 ( cd "$OUT" && find . -type f ! -name MANIFESTO.txt ! -name .arquivos | sort ) > "$OUT/.arquivos"
 if [ -n "$SHA_CMD" ]; then
   ( cd "$OUT" && while IFS= read -r f; do sha256 "$f"; done < .arquivos ) > "$OUT/MANIFESTO.txt"

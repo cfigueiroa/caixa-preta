@@ -1,6 +1,6 @@
-// ssl-hook.js — captura o TLS em claro do app. A rede do app passa por BoringSSL
-// nativo (okhttp em Java nao aparece), entao o corpo do portal so sai em
-// SSL_write/SSL_read. Uso: frida -U -p <pid> -l ssl-hook.js  (ou --frida no coleta.sh)
+// ssl-hook.js — grava o que o app fala na rede. A rede do app passa por
+// BoringSSL nativo (okhttp em Java nao aparece), entao o que o app fala so sai
+// em SSL_write/SSL_read. Uso: frida -U -p <pid> -l ssl-hook.js  (ou --frida no coleta.sh)
 'use strict';
 var NAMES = ["SSL_write", "SSL_read", "BIO_write", "BIO_read"];
 var seen = {};
