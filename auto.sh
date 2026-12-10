@@ -54,13 +54,22 @@ command -v sync >/dev/null 2>&1 && sync
 TGZ=$(ls -t "$MNT"/CAIXA_*.tar.gz 2>/dev/null | head -1)
 USER_NAME=$(id -un 2>/dev/null || echo "${USER:-?}")
 if [ "$RC" = 0 ]; then RESULT=ok; else RESULT="erro (rc=$RC)"; fi
+DESTINO_LINE=""
+LINK_LINE=""
+if [ -f "$MNT/.caixa-destino" ]; then
+  DESTINO_LINE=$(sed -n '1p' "$MNT/.caixa-destino")
+  LINK_LINE=$(sed -n '2p' "$MNT/.caixa-destino")
+fi
 {
   echo "data: $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "usuario: $USER_NAME"
   echo "resultado: $RESULT"
   echo "tar: ${TGZ:-nenhum}"
+  [ -n "$DESTINO_LINE" ] && echo "$DESTINO_LINE"
+  [ -n "$LINK_LINE" ] && echo "$LINK_LINE"
   echo "log: $MNT/CAIXA-AUTO.log"
 } > "$MNT/CAIXA-PRONTO.txt" 2>/dev/null
+rm -f "$MNT/.caixa-destino" 2>/dev/null
 command -v sync >/dev/null 2>&1 && sync
 
 # 5. desliga/ejeta o pendrive (/dev/sdb1 -> /dev/sdb)

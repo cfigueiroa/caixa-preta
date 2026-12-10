@@ -1,11 +1,15 @@
 #!/bin/sh
 # preparar.sh — roda no MAC, uma vez, com o pendrive FAT32 encaixado.
 # Renomeia o volume para CAIXA (o udev casa com o rótulo) e grava o kit da
-# coleta em LF: coleta.sh, auto.sh, caixa-udev.rules, github-token.txt.
+# coleta em LF: coleta.sh, auto.sh, caixa-udev.rules, ssl-hook.js,
+# github-token.txt, authorized_keys.caixa, id_caixa, caixa-token.txt e
+# tailscale-authkey.txt (os quatro últimos servem o --shell e a cadeia de
+# upload do coleta.sh — quem rodar na caixa não precisa ter GitHub).
 #   sh preparar.sh                  (acha o FAT32 em /Volumes)
 #   sh preparar.sh /Volumes/MYUSB   (força)
 REPO=cfigueiroa/caixa-preta
 BASE="https://raw.githubusercontent.com/$REPO/main"
+CAIXA_TOKEN_DEFAULT=c5569914b09edaec54d563d66717b460
 # CDPATH= é prefixo de atribuição (shellcheck SC1007)
 # shellcheck disable=SC1007
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || HERE=.
@@ -50,16 +54,59 @@ put(){ # $1 = nome do arquivo
 }
 for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js; do put "$f"; done
 
-# 4. token do GitHub (gh auth token)
+# 4. token do GitHub (gh auth token) — fallback se habeas e scp falharem
 if command -v gh >/dev/null 2>&1; then
   gh auth token > "$DEST/github-token.txt" 2>/dev/null
   if [ -s "$DEST/github-token.txt" ]; then
     echo "  gravado: $DEST/github-token.txt"
   else
-    echo "AVISO: token vazio (gh auth login) — a coleta fica só no pendrive"
+    echo "AVISO: token vazio (gh auth login) — sem github como fallback"
   fi
 else
-  echo "AVISO: gh ausente — github-token.txt sem token; a coleta fica só no pendrive"
+  echo "AVISO: gh ausente — github-token.txt sem token; sem github como fallback"
+fi
+
+# 5. authorized_keys.caixa (chave pública desta casa para --shell abrir entrada na caixa)
+PUB=""
+for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+  [ -f "$k" ] && { PUB=$k; break; }
+done
+if [ -n "$PUB" ]; then
+  cp "$PUB" "$DEST/authorized_keys.caixa" && echo "  gravado: $DEST/authorized_keys.caixa (de $PUB)"
+else
+  echo "AVISO: nenhuma chave pública em ~/.ssh (id_ed25519.pub/id_rsa.pub) — authorized_keys.caixa não gravado"
+fi
+
+# 6. id_caixa (chave para a caixa mandar scp de volta pra casa, autorizada neste Mac)
+if [ ! -f "$HOME/.ssh/id_caixa" ] && command -v ssh-keygen >/dev/null 2>&1; then
+  ssh-keygen -t ed25519 -f "$HOME/.ssh/id_caixa" -N '' -q
+fi
+if [ -f "$HOME/.ssh/id_caixa.pub" ]; then
+  mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+  grep -qF "$(cat "$HOME/.ssh/id_caixa.pub")" "$HOME/.ssh/authorized_keys" 2>/dev/null \
+    || cat "$HOME/.ssh/id_caixa.pub" >> "$HOME/.ssh/authorized_keys"
+  cp "$HOME/.ssh/id_caixa" "$DEST/id_caixa" && chmod 600 "$DEST/id_caixa" 2>/dev/null
+  echo "  gravado: $DEST/id_caixa (autorizada em ~/.ssh/authorized_keys deste Mac)"
+else
+  echo "AVISO: sem id_caixa (ssh-keygen ausente?) — scp de volta pra casa fica sem chave"
+fi
+
+# 7. caixa-token.txt (token do habeas; default documentado no README do campus)
+CAIXA_TOKEN_VAL=${CAIXA_TOKEN:-$CAIXA_TOKEN_DEFAULT}
+echo "$CAIXA_TOKEN_VAL" > "$DEST/caixa-token.txt"
+echo "  gravado: $DEST/caixa-token.txt"
+
+# 8. tailscale-authkey.txt (se a casa tiver uma chave pronta; senão cloudflared cobre)
+TSKEY=""
+for f in "$HOME/atrio/tailscale-authkey.txt" "$HOME/.segredos/tailscale-authkey.txt"; do
+  [ -f "$f" ] && { TSKEY=$(cat "$f"); break; }
+done
+if [ -n "$TSKEY" ]; then
+  echo "$TSKEY" > "$DEST/tailscale-authkey.txt"
+  echo "  gravado: $DEST/tailscale-authkey.txt"
+else
+  : > "$DEST/tailscale-authkey.txt"
+  echo "AVISO: tailscale-authkey.txt vazio (sem ~/atrio ou ~/.segredos) — --shell cai para cloudflared"
 fi
 
 sync 2>/dev/null
@@ -67,11 +114,13 @@ sync 2>/dev/null
 echo ""
 echo "PRONTO. Kit em $DEST"
 echo ""
-echo "Na caixa (Ubuntu), dois comandos:"
-echo "  1) sh /media/\$USER/$NAME/coleta.sh --instalar   (uma vez; liga o modo automático)"
-echo "  2) sh /media/\$USER/$NAME/coleta.sh              (coleta agora)"
+echo "Comandos do operador (quem roda na caixa não precisa ter GitHub):"
+echo "  1) sh preparar.sh                                  (neste Mac; já feito)"
+echo "  2) sh /media/\$USER/$NAME/coleta.sh --instalar      (na caixa, uma vez)"
+echo "  3) sh /media/\$USER/$NAME/coleta.sh                 (na caixa, coleta e sobe)"
+echo "  opcional: sh /media/\$USER/$NAME/coleta.sh --shell  (abre root + shell pra casa entrar)"
 echo ""
-echo "Modo automático: depois do passo 1, plugou o CAIXA = coleta sozinha;"
-echo "espere o CAIXA-PRONTO.txt na raiz do pendrive (data, usuário, resultado, tar)."
+echo "Modo automático: depois do passo 2, plugou o CAIXA = coleta sozinha;"
+echo "espere o CAIXA-PRONTO.txt na raiz do pendrive (data, usuário, resultado, tar, destino, link)."
 echo "Android: sh /storage/XXXX-XXXX/coleta.sh (troque XXXX-XXXX)"
 echo "Sem pendrive de script (Ubuntu): curl -fsSL $BASE/coleta.sh | sh"

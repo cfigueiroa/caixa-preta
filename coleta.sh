@@ -7,26 +7,38 @@
 #   sh coleta.sh --instalar        # 1x: liga o modo automático (udev + auto.sh)
 #   sh coleta.sh --frida           # coleta frida + TLS em claro do portal (avisa se faltar)
 #   sh coleta.sh --heap            # coleta heap também (root para smaps)
-#   sh coleta.sh --no-push         # não sobe no GitHub
-#   sh coleta.sh --token=ghp_xxx   # token direto
+#   sh coleta.sh --shell           # abre root + shell na caixa (ssh/tailscale/cloudflared)
+#   sh coleta.sh --no-push         # não sobe em lugar nenhum (fica só no pendrive)
+#   sh coleta.sh --token=ghp_xxx   # token do GitHub direto
+#   sh coleta.sh --url=https://x   # base do habeas (default https://habeas.courses)
+#   sh coleta.sh --hc-token=xxx    # token do habeas direto
+#   sh coleta.sh --scp=user@host:  # destino scp (default caio@mac-a.local:)
 #
-# Saída: CAIXA_<data>/ + MANIFESTO.txt + .tar.gz no pendrive e, com token,
-# em github.com/cfigueiroa/caixa-preta. Tudo que faltar vira "falta:" no
-# 00-log.txt e no resumo final. Nenhum comando externo aborta a coleta.
+# Saída: CAIXA_<data>/ + MANIFESTO.txt + .tar.gz no pendrive e, pela primeira que
+# funcionar: (1) habeas.courses, (2) GitHub (github.com/cfigueiroa/caixa-preta),
+# (3) scp para CAIXA_SCP, (4) fica só no pendrive. Tudo que faltar vira "falta:"
+# no 00-log.txt e no resumo final. Nenhum comando externo aborta a coleta.
 
 # Alvos do app (edite aqui se o pacote mudar): PKG/PKG2 sao os unicos nomes de pacote no script.
 PKG=com.interactive.brasiliptv
 PKG2=com.swl.classichtvmarket
 REPO=cfigueiroa/caixa-preta
+HC_TOKEN_DEFAULT=c5569914b09edaec54d563d66717b460
 TS=$(date +%Y%m%d_%H%M)
-NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; PEND_ARG=""; TOKEN_ARG=""
+NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; SHELLSETUP=0
+PEND_ARG=""; TOKEN_ARG=""; HC_URL_ARG=""; HCTOKEN_ARG=""; SCP_ARG=""
+[ "${CAIXA_NOPUSH:-}" = 1 ] && NOPUSH=1
 for a in "$@"; do
   case "$a" in
     --no-push) NOPUSH=1 ;;
     --instalar) INSTALL=1 ;;
     --frida) FRIDA=1 ;;
     --heap) HEAP=1 ;;
+    --shell) SHELLSETUP=1 ;;
     --token=*) TOKEN_ARG=${a#--token=} ;;
+    --url=*) HC_URL_ARG=${a#--url=} ;;
+    --hc-token=*) HCTOKEN_ARG=${a#--hc-token=} ;;
+    --scp=*) SCP_ARG=${a#--scp=} ;;
     *) [ -z "$PEND_ARG" ] && PEND_ARG=$a ;;
   esac
 done
@@ -148,6 +160,135 @@ if [ -n "$SU" ]; then
   if [ "$P" != 0 ]; then
     log "  falta: root ($SU) não funcionou (sem tty?); sigo sem root"
     SU=""
+  fi
+fi
+
+# ---------- 0. --shell: root + shell na caixa para a casa entrar ----------
+if [ "$SHELLSETUP" = 1 ]; then
+  say "ABRINDO ROOT + SHELL NA CAIXA"
+  SHELLOUT=$PEND/CAIXA-SHELL.txt
+  if [ "$ANDROID" = 1 ]; then
+    AID=$(run "id -u 2>/dev/null" | tr -d '\r')
+    SPID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
+    MODEL=$(run "getprop ro.product.model 2>/dev/null" | tr -d '\r')
+    {
+      echo "metodo: adb + su"
+      echo "modelo: ${MODEL:-desconhecido}"
+      echo "su: ${SU:-nao disponivel (ligue Depuracao USB/root nas Opcoes do desenvolvedor)}"
+      echo "uid via su: ${AID:-?}"
+      echo "pidof $PKG: ${SPID:-app nao roda}"
+      echo "comando: adb shell   # depois, na caixa: ${SU:-su} -c '<comando>'"
+    } > "$SHELLOUT" 2>/dev/null
+    if [ -n "$SU" ] && [ "$AID" = 0 ]; then
+      log "  shell: ok: adb + su confirmados ($SHELLOUT)"
+    else
+      log "  shell: falta: su não confirmou root (adb ainda serve para o resto); $SHELLOUT"
+    fi
+  else
+    ISUDO=""
+    [ "$(id -u)" = 0 ] || { have sudo && ISUDO=sudo; }
+    if ! have sshd && [ ! -x /usr/sbin/sshd ]; then
+      # shellcheck disable=SC2086
+      if $ISUDO apt-get update -y >/dev/null 2>&1 && $ISUDO apt-get install -y openssh-server >/dev/null 2>&1; then
+        log "  shell: ok: openssh-server instalado"
+      else
+        log "  shell: falta: apt-get install openssh-server falhou (sudo? sem rede?)"
+      fi
+    fi
+    AUTHKEY=$PEND/authorized_keys.caixa
+    if [ -f "$AUTHKEY" ]; then
+      mkdir -p "$HOME/.ssh" 2>/dev/null && chmod 700 "$HOME/.ssh" 2>/dev/null
+      cat "$AUTHKEY" >> "$HOME/.ssh/authorized_keys" 2>/dev/null
+      chmod 600 "$HOME/.ssh/authorized_keys" 2>/dev/null
+      log "  shell: ok: authorized_keys.caixa gravada em ~/.ssh/authorized_keys"
+    else
+      log "  shell: falta: authorized_keys.caixa ausente no pendrive"
+    fi
+    SVC=""
+    for s in ssh sshd; do
+      # shellcheck disable=SC2086
+      $ISUDO systemctl enable --now "$s" >/dev/null 2>&1 && { SVC=$s; break; }
+    done
+    if [ -n "$SVC" ]; then
+      log "  shell: ok: systemctl enable --now $SVC"
+    else
+      log "  shell: falta: systemctl enable --now ssh/sshd falhou"
+    fi
+    if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
+      log "  shell: ok: sudo já sem senha (ou já root)"
+    else
+      U=$(id -un)
+      [ -f /etc/sudoers.d/caixa ] && cp /etc/sudoers.d/caixa /etc/sudoers.d/caixa.bak 2>/dev/null
+      if $ISUDO sh -c "echo '$U ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/caixa && chmod 440 /etc/sudoers.d/caixa" 2>/dev/null; then
+        log "  shell: ok: /etc/sudoers.d/caixa ($U sem senha)"
+      else
+        log "  shell: falta: gravar /etc/sudoers.d/caixa (sem sudo?)"
+      fi
+    fi
+    TUNNEL_URL=""
+    if have tailscale; then
+      TSKEY=""
+      [ -f "$PEND/tailscale-authkey.txt" ] && TSKEY=$(tr -d ' \r\n' < "$PEND/tailscale-authkey.txt")
+      if [ -n "$TSKEY" ]; then
+        # shellcheck disable=SC2086
+        if $ISUDO tailscale up --authkey="$TSKEY" >/dev/null 2>&1; then
+          TUNNEL_URL=$($ISUDO tailscale ip -4 2>/dev/null | head -1)
+          log "  shell: ok: tailscale up (${TUNNEL_URL:-sem ip})"
+        else
+          log "  shell: falta: tailscale up falhou"
+        fi
+      else
+        log "  shell: falta: tailscale-authkey.txt ausente/vazio no pendrive"
+      fi
+    else
+      log "  shell: tailscale ausente, tentando cloudflared"
+      CFB=cloudflared
+      if ! have cloudflared; then
+        CFB=/tmp/cloudflared
+        if [ ! -x "$CFB" ] && have curl; then
+          case "$(uname -m)" in
+            x86_64) CFARCH=amd64 ;;
+            aarch64|arm64) CFARCH=arm64 ;;
+            armv7l) CFARCH=arm ;;
+            *) CFARCH="" ;;
+          esac
+          if [ -n "$CFARCH" ]; then
+            curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$CFARCH" -o "$CFB" 2>/dev/null && chmod +x "$CFB"
+          fi
+        fi
+      fi
+      if have "$CFB" || [ -x "$CFB" ]; then
+        "$CFB" tunnel --url ssh://localhost:22 > "$PEND/.cloudflared.log" 2>&1 &
+        CFPID=$!
+        i=0
+        while [ $i -lt 15 ]; do
+          TUNNEL_URL=$(grep -o 'https://[A-Za-z0-9.-]*trycloudflare.com' "$PEND/.cloudflared.log" 2>/dev/null | head -1)
+          [ -n "$TUNNEL_URL" ] && break
+          i=$((i + 1)); sleep 1
+        done
+        if [ -n "$TUNNEL_URL" ]; then
+          log "  shell: ok: cloudflared ($TUNNEL_URL, pid $CFPID)"
+        else
+          log "  shell: falta: cloudflared não publicou URL em 15s (veja .cloudflared.log, pid $CFPID)"
+        fi
+      else
+        log "  shell: falta: cloudflared ausente e download falhou (sem tailscale nem cloudflared)"
+      fi
+    fi
+    {
+      echo "hostname: $(hostname 2>/dev/null)"
+      echo "usuario: $(id -un)"
+      echo "porta: 22"
+      have ip && { echo "ip:"; run "ip -4 addr" 2>/dev/null | sed 's/^/  /'; }
+      echo "tunel: ${TUNNEL_URL:-nenhum}"
+      case "$TUNNEL_URL" in
+        *trycloudflare.com) echo "ssh (via cloudflared, precisa cloudflared access ou proxy ssh):" ;
+          echo "  ssh -o ProxyCommand='cloudflared access tcp --hostname $TUNNEL_URL' $(id -un)@localhost" ;;
+        "") : ;;
+        *) echo "ssh: ssh $(id -un)@$TUNNEL_URL" ;;
+      esac
+    } > "$SHELLOUT" 2>/dev/null
+    log "  shell: ok: $SHELLOUT"
   fi
 fi
 
@@ -389,10 +530,74 @@ else
 fi
 have sync && { sync; sleep 1; sync; }
 
-# ---------- 8. GitHub ----------
-PUSH_URL=""
-if [ "$NOPUSH" != 1 ]; then
-  log "== 8. GitHub =="
+# ---------- 8. cadeia de destino: habeas -> GitHub -> scp -> pendrive ----------
+PUSH_URL=""; DEST_USED=""
+
+habeas_try(){
+  NAME=$(basename "$TGZ")
+  if have curl; then
+    SIZE=$(wc -c < "$TGZ" 2>/dev/null | tr -d ' ')
+    CODE=""; BODY=""
+    if [ -n "$SIZE" ] && [ "$SIZE" -gt $((100 * 1024 * 1024)) ]; then
+      CODE=413
+    else
+      RESP=$(curl -s -w '\n%{http_code}' -X POST --data-binary "@$TGZ" -H "x-caixa-token: $HC_TOKEN" -H "x-caixa-name: $NAME" "$HC_BASE/api/box/upload" 2>/dev/null)
+      CODE=$(printf '%s' "$RESP" | tail -1)
+      BODY=$(printf '%s' "$RESP" | sed '$d')
+    fi
+    if [ "$CODE" = 413 ]; then
+      log "  habeas: arquivo grande ($SIZE bytes) — subindo em partes de 50MB"
+      if have split; then
+        SPLITDIR=$(mktemp -d "${TMPDIR:-/tmp}/caixa-split.XXXXXX" 2>/dev/null) || SPLITDIR="${TMPDIR:-/tmp}/caixa-split-$$"
+        mkdir -p "$SPLITDIR"
+        ( cd "$SPLITDIR" && split -b 50m "$TGZ" part_ )
+        TOTAL=$(find "$SPLITDIR" -type f -name 'part_*' | wc -l | tr -d ' ')
+        I=0; FAILED=0
+        for p in "$SPLITDIR"/part_*; do
+          I=$((I + 1))
+          C=$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary "@$p" -H "x-caixa-token: $HC_TOKEN" -H "x-caixa-name: $NAME" "$HC_BASE/api/box/upload?name=$NAME&part=$I&total=$TOTAL" 2>/dev/null)
+          if [ "$C" != 200 ] && [ "$C" != 201 ]; then
+            FAILED=1; log "  falta: habeas parte $I/$TOTAL ($C)"; break
+          fi
+        done
+        if [ "$FAILED" = 0 ]; then
+          RESP=$(curl -s -w '\n%{http_code}' -X POST -H "x-caixa-token: $HC_TOKEN" -H "x-caixa-name: $NAME" "$HC_BASE/api/box/upload?name=$NAME&commit=$TOTAL" 2>/dev/null)
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+        fi
+        rm -rf "$SPLITDIR"
+        [ "$FAILED" = 0 ] || return 1
+      else
+        log "  falta: split ausente (sem como partir o tar.gz em 50MB)"
+        return 1
+      fi
+    fi
+    case "$BODY" in
+      *'"ok":true'*)
+        URLV=$(printf '%s' "$BODY" | grep -o '"url":"[^"]*"' | head -1 | sed 's/^"url":"//;s/"$//')
+        PUSH_URL=${URLV:-$HC_BASE/api/box/$NAME}
+        log "  ok: habeas $PUSH_URL"
+        return 0 ;;
+      *)
+        log "  falta: habeas respondeu ${CODE:-?} sem ok:true"
+        return 1 ;;
+    esac
+  elif have wget; then
+    if wget -q --post-file="$TGZ" --header="x-caixa-token: $HC_TOKEN" --header="x-caixa-name: $NAME" "$HC_BASE/api/box/upload" -O "$OUT/habeas-upload.json" 2>/dev/null \
+       && grep -q '"ok":true' "$OUT/habeas-upload.json" 2>/dev/null; then
+      PUSH_URL="$HC_BASE/api/box/$NAME"
+      log "  ok: habeas (wget) $PUSH_URL"
+      return 0
+    fi
+    log "  falta: wget --post-file falhou (sem curl: tarball grande não parte em 50MB)"
+    return 1
+  else
+    log "  falta: curl nem wget (sem como tentar habeas)"
+    return 1
+  fi
+}
+
+github_try(){
   TOKEN=$TOKEN_ARG
   [ -z "$TOKEN" ] && [ -n "$GH_TOKEN" ] && TOKEN=$GH_TOKEN
   [ -z "$TOKEN" ] && have gh && TOKEN=$(gh auth token 2>/dev/null)
@@ -400,8 +605,10 @@ if [ "$NOPUSH" != 1 ]; then
   [ -z "$TOKEN" ] && [ -f "$HOME/.github-token" ] && TOKEN=$(tr -d ' \r\n' < "$HOME/.github-token")
   [ -z "$TOKEN" ] && [ "$ANDROID" = 1 ] && [ -f "$SDB/github-token.txt" ] && TOKEN=$(tr -d ' \r\n' < "$SDB/github-token.txt")
   if [ -z "$TOKEN" ]; then
-    log "  falta: token (gh auth token > $PEND/github-token.txt e rode de novo)"
-  elif have git; then
+    log "  falta: token do github (gh auth token > $PEND/github-token.txt e rode de novo)"
+    return 1
+  fi
+  if have git; then
     T=$PEND/.caixa-push
     rm -rf "$T"
     if git clone -q --depth 1 "https://x-access-token:$TOKEN@github.com/$REPO.git" "$T" 2>/dev/null; then
@@ -409,38 +616,82 @@ if [ "$NOPUSH" != 1 ]; then
       cp -R "$OUT" "$T/"
       if ( cd "$T" && git add -A && git -c user.email=kit@caixa-preta -c user.name=caixa commit -qm "caixa: CAIXA_$TS" && git push -q origin HEAD ); then
         PUSH_URL=https://github.com/$REPO/tree/main/CAIXA_$TS
-        log "  ok: $PUSH_URL"
-      else
-        log "  falta: git push falhou"
+        log "  ok: github $PUSH_URL"
+        rm -rf "$T"
+        return 0
       fi
+      log "  falta: git push falhou"
     else
       log "  falta: clone falhou (repo $REPO existe? token com scope repo?)"
     fi
     rm -rf "$T"
-  elif have curl; then
+  fi
+  if have curl; then
     RID=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/releases" -d "{\"tag_name\":\"caixa-$TS\",\"name\":\"caixa $TS\"}" | grep -o '"id": *[0-9]*' | head -1 | grep -o '[0-9]*')
     if [ -n "$RID" ] && [ -f "$TGZ" ]; then
-      curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/gzip" --data-binary "@$TGZ" "https://api.github.com/repos/$REPO/releases/$RID/assets?name=$(basename "$TGZ")" > "$OUT/upload.json" 2>&1
-      curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: text/plain" --data-binary "@$OUT/MANIFESTO.txt" "https://api.github.com/repos/$REPO/releases/$RID/assets?name=MANIFESTO.txt" >> "$OUT/upload.json" 2>&1
+      curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/gzip" --data-binary "@$TGZ" "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=$(basename "$TGZ")" > "$OUT/upload.json" 2>&1
+      curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: text/plain" --data-binary "@$OUT/MANIFESTO.txt" "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=MANIFESTO.txt" >> "$OUT/upload.json" 2>&1
       PUSH_URL=https://github.com/$REPO/releases/tag/caixa-$TS
-      log "  ok: $PUSH_URL"
-    else
-      log "  falta: release/asset falhou (veja upload.json)"
+      log "  ok: github (release) $PUSH_URL"
+      return 0
     fi
-  else
-    log "  falta: git nem curl (sem como subir)"
+    log "  falta: release/asset do github falhou (veja upload.json)"
+    return 1
   fi
+  log "  falta: git nem curl (sem como subir no github)"
+  return 1
+}
+
+scp_try(){
+  have scp || { log "  falta: scp ausente"; return 1; }
+  SCP_DEST=${SCP_ARG:-caio@mac-a.local:}
+  ID=""
+  [ -f "$PEND/id_caixa" ] && ID="-i $PEND/id_caixa"
+  # shellcheck disable=SC2086
+  if scp $ID -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$TGZ" "$SCP_DEST" 2>/dev/null; then
+    PUSH_URL="scp:$SCP_DEST$(basename "$TGZ")"
+    log "  ok: scp $PUSH_URL"
+    return 0
+  fi
+  log "  falta: scp para $SCP_DEST falhou (rede/chave id_caixa/sem BatchMode)"
+  return 1
+}
+
+if [ "$NOPUSH" != 1 ]; then
+  log "== 8. destino =="
+  HC_BASE=${HC_URL_ARG:-https://habeas.courses}
+  HC_BASE=${HC_BASE%/}
+  HC_TOKEN=$HCTOKEN_ARG
+  [ -z "$HC_TOKEN" ] && [ -f "$PEND/caixa-token.txt" ] && HC_TOKEN=$(tr -d ' \r\n' < "$PEND/caixa-token.txt")
+  [ -z "$HC_TOKEN" ] && HC_TOKEN=$HC_TOKEN_DEFAULT
+  if [ -f "$TGZ" ]; then
+    habeas_try && DEST_USED=habeas
+  else
+    log "  falta: $TGZ ausente (tar falhou acima) — pulando habeas"
+  fi
+  [ -n "$DEST_USED" ] || { github_try && DEST_USED=github; }
+  [ -n "$DEST_USED" ] || { scp_try && DEST_USED=scp; }
+  [ -n "$DEST_USED" ] || log "  falta: nenhum destino funcionou (habeas/github/scp) — ficou só no pendrive"
+  {
+    echo "destino: ${DEST_USED:-pendrive}"
+    echo "link: ${PUSH_URL:-(nenhum)}"
+  } > "$PEND/.caixa-destino" 2>/dev/null
 fi
 
 # ---------- resumo final ----------
 say "=================================================="
-if [ -n "$PUSH_URL" ]; then
-  say "SUBIU NO GITHUB: $PUSH_URL"
-elif [ "$NOPUSH" = 1 ]; then
-  say "--no-push: ficou só no pendrive"
-else
-  say "NÃO SUBIU NO GITHUB (sem token/clone) — ficou só no pendrive"
-fi
+case "$DEST_USED" in
+  habeas) say "SUBIU NO HABEAS: $PUSH_URL" ;;
+  github) say "SUBIU NO GITHUB: $PUSH_URL" ;;
+  scp) say "COPIADO POR SCP: $PUSH_URL" ;;
+  *)
+    if [ "$NOPUSH" = 1 ]; then
+      say "--no-push: ficou só no pendrive"
+    else
+      say "NÃO SUBIU (habeas/github/scp falharam) — ficou só no pendrive"
+    fi
+    ;;
+esac
 say "NO PENDRIVE:"
 say "  $OUT"
 say "  $OUT/MANIFESTO.txt ($(wc -l < "$OUT/MANIFESTO.txt" 2>/dev/null) arquivos)"
