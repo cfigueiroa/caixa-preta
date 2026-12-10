@@ -5,7 +5,7 @@
 #   sh coleta.sh                   # acha o pendrive e coleta
 #   sh coleta.sh /caminho          # força o caminho do pendrive/saída
 #   sh coleta.sh --instalar        # 1x: liga o modo automático (udev + auto.sh)
-#   sh coleta.sh --frida           # coleta frida também (avisa se faltar)
+#   sh coleta.sh --frida           # coleta frida + TLS em claro do portal (avisa se faltar)
 #   sh coleta.sh --heap            # coleta heap também (root para smaps)
 #   sh coleta.sh --no-push         # não sobe no GitHub
 #   sh coleta.sh --token=ghp_xxx   # token direto
@@ -310,6 +310,28 @@ if [ "$FRIDA" = 1 ]; then
     else
       log "  falta: frida-server nem frida-ps — na box: su -c '/data/local/tmp/frida-server -D &'"
     fi
+  fi
+fi
+
+# ---------- 4b. TLS em claro do portal (opcional: --frida com frida CLI) ----------
+# A rede do app e nativa (BoringSSL); o corpo do portal (portalCode, sn, slb,
+# startPlayLive) so sai em SSL_write/SSL_read. Grava portal-ssl.txt no resultado.
+if [ "$FRIDA" = 1 ] && have frida; then
+  log "== 4b. ssl do portal =="
+  HOOK=$SELF/ssl-hook.js
+  [ -f "$HOOK" ] || HOOK=/tmp/ssl-hook.js
+  APID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
+  [ -n "$APID" ] || APID=$(frida-ps -U 2>/dev/null | awk -v q="$PKG" '$NF==q{print $1}' | head -1)
+  if [ -n "$APID" ] && [ -f "$HOOK" ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 120 frida -U -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1
+    else
+      frida -U -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1 &
+      FP=$!; sleep 120; kill $FP 2>/dev/null
+    fi
+    log "  ok: portal-ssl.txt ($(wc -c < "$OUT/portal-ssl.txt" 2>/dev/null) bytes, pid $APID)"
+  else
+    log "  falta: ssl-hook.js ou pid do app (suba o app e rode de novo; pid=${APID:-vazio})"
   fi
 fi
 

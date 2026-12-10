@@ -13,7 +13,7 @@ sh preparar.sh /caminho/do/pendrive
 ```
 
 O que faz: renomeia o volume para `CAIXA` (o modo automatico casa com o rotulo),
-grava `coleta.sh`, `auto.sh`, `caixa-udev.rules` e `github-token.txt`
+grava `coleta.sh`, `auto.sh`, `caixa-udev.rules`, `ssl-hook.js` e `github-token.txt`
 (`gh auth token`; sem `gh`, o token fica vazio e a coleta fica so no pendrive).
 
 ## 2. Na caixa (pendrive encaixado)
@@ -46,7 +46,8 @@ Depois do `--instalar`: **plugou o CAIXA = coleta sozinha** (udev casa
 - Sistema: `getprop`, `dumpsys package`, `logcat -b all`, `settings list`,
   `pm path`, rede, `uname`, os-release, `df`, `free`, `ps`, `docker ps`, `adb version`.
 - APKs dos alvos, `MANIFESTO.txt` (sha256 → shasum → md5) e `CAIXA_<data>.tar.gz`.
-- Opcoes: `--no-push`, `--token=X`, `--frida`, `--heap` (root para smaps),
+- Opcoes: `--no-push`, `--token=X`, `--frida` (tambem grava o TLS em claro do
+  portal: `portal-ssl.txt`, via `ssl-hook.js`), `--heap` (root para smaps),
   `/caminho` do pendrive. O que faltar vira linha `falta:` no `00-log.txt`.
 
 ## 5. Subir o resultado
