@@ -7,6 +7,7 @@
 #   sh coleta.sh --instalar        # 1x: liga o modo automático (udev + auto.sh)
 #   sh coleta.sh --frida           # coleta frida + TLS em claro do portal (avisa se faltar)
 #   sh coleta.sh --heap            # coleta heap também (root para smaps)
+#   sh coleta.sh --app             # abre o app antes (monkey + 20 s) e coleta com ele vivo
 #   sh coleta.sh --shell           # abre root + shell na caixa (ssh/tailscale/cloudflared)
 #   sh coleta.sh --no-push         # não sobe em lugar nenhum (fica só no pendrive)
 #   sh coleta.sh --token=ghp_xxx   # token do GitHub direto
@@ -25,7 +26,7 @@ PKG2=com.swl.classichtvmarket
 REPO=cfigueiroa/caixa-preta
 HC_TOKEN_DEFAULT=c5569914b09edaec54d563d66717b460
 TS=$(date +%Y%m%d_%H%M)
-NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; SHELLSETUP=0
+NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; APP=0; SHELLSETUP=0
 PEND_ARG=""; TOKEN_ARG=""; HC_URL_ARG=""; HCTOKEN_ARG=""; SCP_ARG=""
 [ "${CAIXA_NOPUSH:-}" = 1 ] && NOPUSH=1
 for a in "$@"; do
@@ -34,6 +35,7 @@ for a in "$@"; do
     --instalar) INSTALL=1 ;;
     --frida) FRIDA=1 ;;
     --heap) HEAP=1 ;;
+    --app) APP=1 ;;
     --shell) SHELLSETUP=1 ;;
     --token=*) TOKEN_ARG=${a#--token=} ;;
     --url=*) HC_URL_ARG=${a#--url=} ;;
@@ -45,7 +47,7 @@ done
 
 say(){ echo ""; echo ">>> $*"; }
 log(){ echo "[$(date +%H:%M:%S)] $*" >> "$OUT/00-log.txt"; echo "    $*"; }
-have(){ command -v "$1" >/dev/null 2>&1; }
+have(){ command -v "$1" >/dev/null 2>&1 || [ -x "/system/bin/$1" ] || [ -x "/system/xbin/$1" ]; }
 
 # ---------- plataforma ----------
 ANDROID=0; [ -f /system/build.prop ] && ANDROID=1
@@ -64,9 +66,9 @@ fi
 run(){
   if [ -n "$SU" ]; then
     # shellcheck disable=SC2086
-    $SU sh -c "$1"
+    PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:/usr/sbin:$PATH $SU sh -c "$1"
   else
-    sh -c "$1"
+    PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:/usr/sbin:$PATH sh -c "$1"
   fi
 }
 
@@ -342,6 +344,17 @@ else
   for f in "$HOME/.properties" "$HOME/.config"; do copy "$f" home/; done
 fi
 
+# ---------- 1b. app aberto (--app): o app vivo reescreve slb/Properties/Documents ----------
+if [ "$APP" = 1 ]; then
+  log "== app aberto (--app) =="
+  run "monkey -p $PKG -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 \
+    || run "am start -a android.intent.action.MAIN -n $PKG/.SplashActivity" >/dev/null 2>&1 \
+    || log "  falta: monkey/am start para abrir $PKG"
+  sleep 20
+  AP=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
+  log "  pid do app: ${AP:-vazio (app nao abriu?)}"
+fi
+
 # ---------- 2. app: onde quer que esteja ----------
 log "== 2. arquivos do app =="
 # shellcheck disable=SC2086
@@ -457,17 +470,26 @@ fi
 # ---------- 4b. TLS em claro do portal (opcional: --frida com frida CLI) ----------
 # A rede do app e nativa (BoringSSL); o corpo do portal (portalCode, sn, slb,
 # startPlayLive) so sai em SSL_write/SSL_read. Grava portal-ssl.txt no resultado.
+FARGS=""; if [ "$FRIDA" = 1 ] && ! have frida && [ "$ANDROID" = 1 ]; then
+  FS=$(run "ls /data/local/tmp/frida-server* 2>/dev/null | head -1" | tr -d '\r')
+  if [ -n "$FS" ]; then
+    log "  subindo $FS"
+    run "sh -c '$FS -D >/dev/null 2>&1 &'" 2>/dev/null; sleep 3
+    have frida || log "  falta: frida CLI (pip install frida-tools) para o hook; frida-server subiu em 127.0.0.1:27042"
+  fi
+fi
 if [ "$FRIDA" = 1 ] && have frida; then
   log "== 4b. ssl do portal =="
+  FARGS="-H 127.0.0.1:27042"
   HOOK=$SELF/ssl-hook.js
   [ -f "$HOOK" ] || HOOK=/tmp/ssl-hook.js
   APID=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
   [ -n "$APID" ] || APID=$(frida-ps -U 2>/dev/null | awk -v q="$PKG" '$NF==q{print $1}' | head -1)
   if [ -n "$APID" ] && [ -f "$HOOK" ]; then
     if command -v timeout >/dev/null 2>&1; then
-      timeout 120 frida -U -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1
+      timeout 120 frida $FARGS -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1
     else
-      frida -U -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1 &
+      frida $FARGS -p "$APID" -l "$HOOK" > "$OUT/portal-ssl.txt" 2>&1 &
       FP=$!; sleep 120; kill $FP 2>/dev/null
     fi
     log "  ok: portal-ssl.txt ($(wc -c < "$OUT/portal-ssl.txt" 2>/dev/null) bytes, pid $APID)"
@@ -500,7 +522,7 @@ mkdir -p "$OUT/apks"
 if [ "$ANDROID" = 1 ]; then
   for p in "$PKG" "$PKG2"; do
     run "pm path $p" | sed 's/^package://' | tr -d '\r' | while IFS= read -r apk; do
-      [ -n "$apk" ] && { cp "$apk" "$OUT/apks/" 2>/dev/null || cat "$apk" > "$OUT/apks/$(basename "$apk")" 2>/dev/null; log "  ok: $apk"; }
+      [ -n "$apk" ] && { cp "$apk" "$OUT/apks/$p.apk" 2>/dev/null || cat "$apk" > "$OUT/apks/$p.apk" 2>/dev/null; log "  ok: $apk -> apks/$p.apk"; }
     done
   done
 else

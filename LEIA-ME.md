@@ -23,7 +23,11 @@ ja fica autorizada em `~/.ssh/authorized_keys` deste Mac), `caixa-token.txt`
 (token do habeas.courses) e `tailscale-authkey.txt` (se a casa tiver uma
 chave pronta; sem ela o `--shell` usa `cloudflared`).
 
-## 2. Na caixa (pendrive encaixado) — 3 comandos
+## 2. Na caixa (pendrive encaixado)
+
+**Abra o app primeiro** (deixe na home ~1 min): com o app vivo ele reescreve
+`slb`/`Properties`/`Documents` e o cache de imagens. Ou rode com `--app`,
+que abre o app sozinho e espera 20 s antes de coletar. — 3 comandos
 
 ```
 sh /media/$USER/CAIXA/coleta.sh --instalar   # uma vez: liga o modo automatico
