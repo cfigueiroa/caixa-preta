@@ -1,4 +1,4 @@
-# Caixa preta — o APK (v1.4)
+# Caixa preta — o APK (v1.5)
 
 O app do kit na TV Box: **abriu, faz tudo**. Pede permissão, tenta root,
 abre o shell HTTP na porta 2222, grava `CAIXA-SHELL.txt`, roda a coleta e sobe
@@ -32,9 +32,11 @@ compilação é API 29 para a escrita na raiz funcionar até o Android 14).
    (ROOT=1 com o `su` que funcionou; ROOT=0 com os caminhos tentados). Com
    root, dá `pm grant` de DUMP / WRITE_SECURE_SETTINGS / SET_ACTIVITY_WATCHER
    para o próprio app e para o app da caixa — `dumpsys`, `settings` e
-   `monkey` param de dar "Permission Denial". As 8 sondas (inventário, su
+   `monkey` param de dar "Permission Denial". As 9 sondas (inventário, su
    parado/daemonsu, permissões, adb de rede 5555, user namespace, dirty cow
-   com `root/dirtyc0w-aarch64`, Termux e recuperação), cada uma com
+   com `root/dirtyc0w-aarch64`, Termux, recuperação e evidência do app
+   instalado — sonda 9: `base.apk`/splits em `apks/installed-<pkg>.apk` e
+   `/data/dalvik-cache` filtrado, só com root), cada uma com
    `ok:`/`falta:`, e o próximo passo ficam no `root.txt`; `coleta.sh --root`
    roda o mesmo e grava na coleta.
 3. **Shell :2222**: sobe o servidor HTTP e grava `CAIXA-SHELL.txt` (e

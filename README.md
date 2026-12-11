@@ -14,7 +14,7 @@ entrar sem o operador precisar de GitHub.
 |---|---|
 | `preparar.sh` | no computador de preparo: monta o pendrive (`CAIXA`) e grava o kit nele |
 | `coleta.sh` | a coleta em si; `--instalar` liga o modo automático, `--app` abre o app antes, `--shell` abre acesso remoto, `--root` roda a sonda de root |
-| `root.sh` | na caixa: tenta virar root e assumir o controle (sondagens su/daemonsu, permissões do app, adb 5555, user namespace, dirty cow, Termux, recovery); resultado em `root.txt` |
+| `root.sh` | na caixa: tenta virar root e assumir o controle (sondagens su/daemonsu, permissões do app, adb 5555, user namespace, dirty cow, Termux, recovery, evidência do app instalado: base.apk + dalvik-cache); resultado em `root.txt` |
 | `root/dirtyc0w.c` | CVE-2016-5195 em C puro (sem pthreads): gravar `/system` ro nos kernels <= 4.8 |
 | `root/dirtyc0w-aarch64`, `root/dirtyc0w-armeabi-v7a` | os mesmos, estáticos (zig/musl), para a caixa |
 | `auto.sh` | dispara a coleta quando o pendrive é plugado (udev) |

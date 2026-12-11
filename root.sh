@@ -25,6 +25,9 @@
 #     gravando /data/local/tmp/dc-test e, se /system for ro, /system/xbin/su
 #   6 Termux: pm path, am start; "pkg install openssh → sshd :8022; tsu"
 #   7 recuperação/flash: init.rc com su, ro.bootmode, /recovery, reboot recovery
+#   9 evidência do app instalado (só com root): pm path → apks/installed-<pkg>.apk
+#     (base + splits), /data/dalvik-cache filtrado (teto 200 MB), ls /data/data,
+#     .properties, dumpsys package — tudo no dir do $1 (o mesmo da coleta)
 #   8 resumo: ROOT=1|0, qual sonda funcionou e o próximo passo
 #
 # Nada aqui aborta: comando que falta vira linha `falta:`. Saída sempre 0 —
@@ -48,10 +51,13 @@ ADBD_OK=0; IP3=""; PORT3=""
 NS_OK=0; NS_SU=0
 DC_OK=0; DC_SU=0
 TERMUX_OK=0
+EV_OK=0           # sonda 9: evidência do app instalado gravada?
+EV=""             # dir das evidências (mesmo do root.txt)
 
 # root.txt em arquivo além do stdout: o app passa o dir dele em $1; sem $1, o
 # 1º dir gravável (ao lado do script, /storage/emulated/0, /sdcard, $TMPDIR, .)
 OUTDIR=$1
+[ -n "$OUTDIR" ] && mkdir -p "$OUTDIR" 2>/dev/null
 ROOTF=""
 for d in "$OUTDIR" "$SELF" /storage/emulated/0 /sdcard "$TMPD" .; do
   [ -n "$d" ] && [ -d "$d" ] || continue
@@ -81,6 +87,8 @@ win(){ WON="${WON:+$WON; }$1"; }
 setwhy(){ [ -n "$ROOTWHY" ] || ROOTWHY="$1"; }
 # cap <cmd...>: roda e guarda a saída em $CAP e o código em $RC
 cap(){ CAP=$(sh -c "$*" 2>&1); RC=$?; }
+# cap2 <cmd...>: como cap, mas imprime a saída capturada (para obter valores)
+cap2(){ cap "$@"; printf '%s\n' "$CAP"; }
 # out: imprime $CAP com recuo de 4
 out(){ [ -n "$CAP" ] || return 0; show "$(printf '%s\n' "$CAP" | sed 's/^/    /')"; return 0; }
 # runto <segundos> <cmd...>: roda com teto (timeout se houver; senão sleep+kill)
@@ -490,6 +498,93 @@ p7(){
   ok "sonda 7: ferramentas de flash ($T)"
 }
 
+# ---------- 9. evidência do app instalado (só com root) ----------
+p9(){
+  head2 "9. evidência do app instalado (root)"
+  if [ "$ROOT" != 1 ]; then
+    falta "sonda 9: sem root (sondagens 1-7 não deram uid=0) — pulando evidência"
+    return 0
+  fi
+  # dir das evidências: o mesmo do root.txt ($1 do coleta.sh/app)
+  EV="$OUTDIR"
+  if [ -z "$EV" ] && [ -n "$ROOTF" ]; then EV=$(dirname -- "$ROOTF"); fi
+  [ -n "$EV" ] || EV=/storage/emulated/0
+  emit '    dir de evidência: %s\n' "$EV"
+  # como rodar como root: já uid=0 roda direto; senão su 0 / su -c / su (stdin)
+  SUCMD9=""
+  if [ "$(id -u 2>/dev/null)" != 0 ] && have su; then
+    for c in "su 0" "su -c" "su"; do
+      O=$(runto 5 "$c id" 2>&1)
+      case "$O" in *uid=0*) SUCMD9=$c; break ;; esac
+    done
+    if [ -z "$SUCMD9" ]; then
+      falta "sonda 9: ROOT=1 mas nenhum su respondeu id agora — pulando evidência"
+      return 0
+    fi
+  fi
+  [ -n "$SUCMD9" ] && emit '    su: %s\n' "$SUCMD9"
+  # o script já leva os caminhos gravados: sem aspas aninhadas no su -c
+  EVSCR="$TMPD/.rootsh9.$$"
+  cat > "$EVSCR" <<EOF
+mkdir -p "$EV/apks" "$EV/dalvik-cache"
+for p in $PKG_APP $PKG_KIT; do
+  pm path "\$p" 2>/dev/null | sed 's/^package://' | tr -d '\r' | while IFS= read -r apk; do
+    [ -n "\$apk" ] || continue
+    n="$EV/apks/installed-\$p.apk"
+    [ -e "\$n" ] && n="$EV/apks/installed-\$p-\$(basename "\$apk")"
+    cat "\$apk" > "\$n" 2>/dev/null && echo "copied \$apk -> \$n"
+  done
+done
+for f in /data/dalvik-cache/*brasil* /data/dalvik-cache/*interactive* /data/dalvik-cache/*classichtv* /data/dalvik-cache/*/*brasil* /data/dalvik-cache/*/*interactive* /data/dalvik-cache/*/*classichtv*; do
+  [ -f "\$f" ] && cp "\$f" "$EV/dalvik-cache/" 2>/dev/null
+done
+du -sk "$EV/dalvik-cache" 2>/dev/null | awk '{print \$1}' > "$EV/.dckb"
+K=\$(cat "$EV/.dckb" 2>/dev/null); K=\${K:-0}
+if [ "\$K" -gt 204800 ] 2>/dev/null; then
+  find "$EV/dalvik-cache" -type f ! -name '*.dex' ! -name '*.odex' ! -name '*.vdex' -delete 2>/dev/null
+  echo "dalvik-cache > 200MB: mantive só .dex/.odex/.vdex"
+fi
+{ ls -l /data/data/$PKG_APP/ /data/data/$PKG_APP/files/ /data/data/$PKG_APP/files/Documents; } 2>&1 | head -50 > "$EV/data-data-$PKG_APP.txt"
+{ ls -l /data/data/$PKG_KIT/ /data/data/$PKG_KIT/files/; } 2>&1 | head -50 > "$EV/data-data-$PKG_KIT.txt"
+cat /sdcard/.properties /storage/emulated/0/.properties > "$EV/properties-root.txt" 2>/dev/null
+dumpsys package $PKG_APP > "$EV/dumpsys-root-$PKG_APP.txt" 2>&1
+dumpsys package $PKG_KIT >> "$EV/dumpsys-root-$PKG_APP.txt" 2>&1
+echo EV-DONE
+EOF
+  if [ "$(id -u 2>/dev/null)" = 0 ]; then
+    O=$(sh "$EVSCR" 2>&1)
+  else
+    case "$SUCMD9" in
+      "su 0")  O=$(su 0 sh "$EVSCR" 2>&1) ;;
+      "su -c") O=$(su -c "sh $EVSCR" 2>&1) ;;
+      "su")    O=$(su < "$EVSCR" 2>&1) ;;
+    esac
+  fi
+  rm -f "$EVSCR"
+  [ -n "$O" ] && show "$(printf '%s\n' "$O" | sed 's/^/    /')"
+  # relatório de cada peça (ok:/falta:, capturado no root.txt)
+  cap "ls -l '$EV'/apks/installed-*.apk 2>&1"; out
+  if [ -n "$(ls "$EV"/apks/installed-*.apk 2>/dev/null)" ]; then
+    ok "sonda 9: base.apk (+splits) instalados em apks/installed-*.apk"
+  else
+    falta "sonda 9: .apk instalados (pm path vazio?)"
+  fi
+  cap "ls '$EV/dalvik-cache' 2>/dev/null | head -20"; out
+  NDC=$(cap2 "ls '$EV/dalvik-cache' 2>/dev/null | wc -l")
+  DCKB=$(cap2 "du -sk '$EV/dalvik-cache' 2>/dev/null | awk '{print \$1}'")
+  if [ -n "$NDC" ] && [ "$NDC" != 0 ]; then
+    ok "sonda 9: dalvik-cache ($NDC arquivos, ${DCKB:-?} KB) — entra no tar da coleta"
+  else
+    falta "sonda 9: dalvik-cache vazio (nenhum *brasil*/*interactive*/*classichtv?)"
+  fi
+  for f in "$EV/data-data-$PKG_APP.txt" "$EV/data-data-$PKG_KIT.txt" "$EV/properties-root.txt" "$EV/dumpsys-root-$PKG_APP.txt"; do
+    cap "head -5 '$f' 2>&1"; out
+    if [ -s "$f" ]; then ok "sonda 9: $(basename "$f")"; else falta "sonda 9: $(basename "$f") vazio/ausente"; fi
+  done
+  EV_OK=1
+  win "sonda 9 (evidência do app instalado)"
+}
+
 # ---------- 8. resumo ----------
 p8(){
   head2 "8. resumo"
@@ -499,6 +594,9 @@ p8(){
   emit 'contagem: ok=%s falta=%s (este arquivo é o root.txt)\n' "$NOK" "$NFA"
   emit '\n    próximo passo:\n'
   if [ "$ROOT" = 1 ]; then
+    if [ "$EV_OK" = 1 ]; then
+      emit '      copiar dalvik-cache + base.apk instalado e mandar pro perito: %s\n' "$EV"
+    fi
     case "$ROOTWHY" in
       *"daemonsu"*)
         emit '      su -c "<comando>" (daemonsu vivo); se adbd subiu: adb connect %s:5555\n' "${IP3:-IP_DA_CAIXA}" ;;
@@ -538,5 +636,6 @@ p4
 p5
 p6
 p7
+p9
 p8
 exit 0

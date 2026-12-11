@@ -473,9 +473,25 @@ if [ "$ROOTSETUP" = 1 ] || [ -f "$DIR/root.sh" ]; then
     curl -fsSL "https://raw.githubusercontent.com/$REPO/main/root.sh" -o "$TMPD/root.sh" 2>/dev/null && RSH=$TMPD/root.sh
   fi
   if [ -f "$RSH" ]; then
-    sh "$RSH" > "$OUT/root.txt" 2>&1
+    # $OUT vai como $1: root.sh grava o root.txt E as evidências da sonda 9
+    # (apks/installed-*.apk, dalvik-cache/, data-data-*.txt) DENTRO de $OUT —
+    # o tar da seção 7 já as inclui. O stdout é reserva: só vira root.txt se o
+    # root.sh falhar antes de gravar (evita duplicar as linhas do emit).
+    sh "$RSH" "$OUT" > "$TMPD/root-stdout.txt" 2>&1
+    if [ ! -s "$OUT/root.txt" ] && [ -s "$TMPD/root-stdout.txt" ]; then
+      cat "$TMPD/root-stdout.txt" > "$OUT/root.txt"
+    fi
+    rm -f "$TMPD/root-stdout.txt"
     log "  ok: root.txt ($(wc -l < "$OUT/root.txt" 2>/dev/null | tr -d ' ') linhas)"
     grep -E '^(ROOT=|sonda-root:)' "$OUT/root.txt" 2>/dev/null | while IFS= read -r l; do log "  $l"; done
+    if [ -d "$OUT/dalvik-cache" ]; then
+      NDK=$(ls "$OUT/dalvik-cache" 2>/dev/null | wc -l | tr -d ' ')
+      DCKB=$(du -sk "$OUT/dalvik-cache" 2>/dev/null | awk '{print $1}')
+      log "  ok: dalvik-cache/ ($NDK arquivos, ${DCKB:-?} KB) — no tar"
+    fi
+    for f in "$OUT"/apks/installed-*.apk; do
+      [ -f "$f" ] && log "  ok: apks/$(basename "$f") ($(wc -c < "$f" | tr -d ' ') bytes) — no tar"
+    done
   else
     log "  falta: root.sh (nem ao lado do coleta.sh nem no repo $REPO)"
   fi

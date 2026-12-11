@@ -22,7 +22,7 @@ arquivos. Cada passo termina em `ok` ou numa linha `falta:` no `00-log.txt`.
 | `auto.sh` | no aparelho: dispara a coleta quando o `CAIXA` é plugado |
 | `caixa-udev.rules` | regra udev do rótulo `CAIXA` |
 | `ssl-hook.js` | grava o que o app fala na rede (`--frida`) |
-| `root.sh` | tenta virar root e assumir o controle (`su 0`/`su -c`/daemonsu, permissões do app, adb 5555, user namespace, dirty cow, Termux, recovery); o `coleta.sh` roda se existir ao lado, ou com `--root`; grava `root.txt` (`ok:`/`falta:` por sonda, `ROOT=1|0`) |
+| `root.sh` | tenta virar root e assumir o controle (`su 0`/`su -c`/daemonsu, permissões do app, adb 5555, user namespace, dirty cow, Termux, recovery, evidência do app instalado — sonda 9: base.apk/splits + dalvik-cache no dir da coleta); o `coleta.sh` roda se existir ao lado, ou com `--root`; grava `root.txt` (`ok:`/`falta:` por sonda, `ROOT=1|0`) |
 | `root/dirtyc0w.c`, `root/dirtyc0w-aarch64`, `root/dirtyc0w-armeabi-v7a` | CVE-2016-5195 em C puro e os binários estáticos (zig/musl) que o `root.sh` usa |
 | `apk/` | pacotes do app (.apk) que a coleta usa; pode não existir |
 

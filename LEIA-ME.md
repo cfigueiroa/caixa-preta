@@ -68,6 +68,8 @@ apague o `CAIXA-PRONTO.txt` e replugue.
   somas: sha256 → shasum → md5) e `CAIXA_<data>.tar.gz`.
 - Root: `sh root.sh` testa `su 0`/`su -c` e, com root, dá os `pm grant` que
   destravam `dumpsys`/`settings`/`monkey`; o resultado vai em `root.txt`.
+  Com root, a sonda 9 grava a evidência do app instalado (o `base.apk`
+  instalado + `dalvik-cache`) dentro da própria coleta.
   O app do kit (abaixo) roda o `root.sh` sozinho na abertura.
 - Opções: `--no-push` (fica só no pendrive), `--token=X` (github),
   `--url=X`/`--hc-token=X` (habeas), `--scp=user@host:` (scp), `--app`
@@ -103,14 +105,22 @@ e assumir o controle da caixa. Roda sondagens na ordem, cada uma com `ok:`/
    :8022` e `pkg install tsu`.
 8. **Recuperação/flash**: init.rc com su, `ro.bootmode`, `/recovery`,
    `reboot recovery`, `aml_update`/`aml_upgrade`.
+9. **Evidência do app instalado** (só com root): `pm path` do app-alvo →
+   `apks/installed-<pkg>.apk` (base + splits); `/data/dalvik-cache` filtrado
+   (`*brasil*`/`*interactive*`/`*classichtv*`, teto 200 MB — passou, só os
+   `.dex`/`.odex`/`.vdex`); `ls -l /data/data/<pkg>` (50 linhas);
+   `.properties`; `dumpsys package`. Sem root: `falta:` e segue.
 
 No fim do `root.txt`: `ROOT=1|0`, `sonda-root:` (qual sonda funcionou) e o
 próximo passo.
 
 - **Quando roda**: o `coleta.sh` chama o `root.sh` ao lado dele após a seção 3
-  e grava `CAIXA_<data>/root.txt`. O app "Coletar e enviar" faz o mesmo: o kit
-  v1.5 embute `root.sh` e o binário do dirty cow; nas versões anteriores o
-  `coleta.sh` baixa o `root.sh` do repo se houver rede.
+  **passando `$OUT` como `$1`**: o `root.txt` e as evidências da sonda 9
+  (`apks/installed-*.apk`, `dalvik-cache/`) ficam dentro de `CAIXA_<data>/` e
+  vão no tar (os tamanhos aparecem no `00-log.txt`). O app "Coletar e
+  enviar" faz o mesmo: o kit v1.5.1 embute `root.sh` e o binário do dirty
+  cow; nas versões anteriores o `coleta.sh` baixa o `root.sh` do repo se
+  houver rede.
 - **Forçar**: `sh coleta.sh --root` (mesmo sem `root.sh` ao lado: baixa do repo).
 - **Sozinho**: `sh root.sh` (stdout + `root.txt` no 1º dir gravável) ou
   `sh root.sh > root.txt 2>&1`; com `$1`, grava o `root.txt` também nesse dir
