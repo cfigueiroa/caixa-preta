@@ -1,8 +1,13 @@
 package com.figueiroa.caixapreta;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.provider.Settings;
@@ -20,8 +25,11 @@ import java.util.zip.ZipFile;
  * Auto-update do app: baixa o APK novo do habeas (senão do GitHub), compara o
  * versionCode com o instalado e instala por cima (mesma keystore = dados
  * mantidos). Com root: `su -c pm install -r -g <apk>` e relança o app, sem
- * toque. Sem root: abre o instalador (um toque). O dono nunca precisa de adb
- * nem de pendrive para o app: só o link.
+ * toque. Sem root: abre o instalador (um toque) e deixa a notificação "Caixa
+ * preta vX disponível" na barra para o dono tocar de lá. O que foi feito (modo
+ * su/instalador, versionCode, versão, sha256 e hora) fica nas preferências
+ * (`update_*`) e no beacon. O dono nunca precisa de adb nem de pendrive para o
+ * app: só o link.
  */
 public final class AppUpdate {
 
@@ -62,7 +70,8 @@ public final class AppUpdate {
         String nomeNovo = versionNameDoRepo();
         log.line("app-update: " + rotulo(remoto, nomeNovo) + " (code " + remoto + ") > instalada v"
                 + versionName(a) + " (code " + atual + ")");
-        return instalar(a, dst, remoto, nomeNovo, log);
+        String sha = verificarSha(dst, log);
+        return instalar(a, dst, remoto, nomeNovo, sha, log);
     }
 
     /** Baixa o APK novo para `dst` e devolve o versionCode dele (-1 se falhou tudo). */
@@ -138,15 +147,18 @@ public final class AppUpdate {
      * app (mesma assinatura = atualização). Sem root (ou se o pm falhar):
      * abre o instalador com um toque.
      */
-    public static boolean instalar(Activity a, File apk, int novoCode, String nomeNovo, Log log) {
+    public static boolean instalar(Activity a, File apk, int novoCode, String nomeNovo, String sha,
+                                   Log log) {
         String pkg = a.getPackageName();
+        String rotulo = rotulo(novoCode, nomeNovo);
         if (Shell.isRoot()) {
             String caminho = apk.getAbsolutePath();
             String r = Shell.run("pm install -r -g \"" + caminho + "\"", null);
             String r2 = r == null ? "" : r.trim();
             log.line("app-update: pm install (su): " + (r2.isEmpty() ? "(sem saida)" : r2));
             if (r != null && (r.contains("Success") || r.contains("success"))) {
-                log.line("app-update: instalado v" + rotulo(novoCode, nomeNovo) + "; relancando");
+                log.line("app-update: instalado " + rotulo + "; relancando");
+                gravarPrefs(a, novoCode, nomeNovo, "su", sha, "ok");
                 String rel = Shell.run("am start -n " + pkg + "/" + pkg + ".MainActivity", null);
                 log.line("app-update: relancar: " + (rel == null ? "?" : rel.trim()));
                 Beacon.send(a, null);
@@ -156,12 +168,128 @@ public final class AppUpdate {
         } else {
             log.line("app-update: sem root — abrindo o instalador (um toque)");
         }
-        abrirInstalador(a, apk, log);
+        abrirInstalador(a, apk, rotulo, log);
+        gravarPrefs(a, novoCode, nomeNovo, "instalador", sha, "instalador-aberto");
+        notificarInstalador(a, rotulo);
         return true;
     }
 
+    /** O que foi feito fica nas preferências (update_*) e sai no beacon. */
+    public static void gravarPrefs(Context ctx, int code, String nome, String modo, String sha,
+                                   String resultado) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("caixa", Context.MODE_PRIVATE);
+            sp.edit()
+                    .putString("update_code", String.valueOf(code))
+                    .putString("update_nome", nome == null ? "" : nome)
+                    .putString("update_modo", modo)
+                    .putString("update_sha", sha == null ? "" : sha)
+                    .putString("update_resultado", resultado)
+                    .putString("update_quando",
+                            new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date()))
+                    .apply();
+        } catch (Exception e) {
+            // melhor esforço
+        }
+    }
+
+    /**
+     * Notificação na barra (API <33 também): o instalador abre na hora, mas a
+     * TV Box fica na home do Brasil TV — a notificação é o caminho de volta
+     * para o toque em "Instalar" sem abrir o app pelo launcher.
+     */
+    public static void notificarInstalador(Activity a, String rotulo) {
+        try {
+            NotificationManager nm = (NotificationManager) a.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            String id = "update";
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel(id, "Atualização do app",
+                        NotificationManager.IMPORTANCE_DEFAULT));
+            }
+            Intent abrir = new Intent(a, MainActivity.class);
+            abrir.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_UPDATE_CURRENT
+                    | PendingIntent.FLAG_IMMUTABLE : PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent pi = PendingIntent.getActivity(a, 2, abrir, flags);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(a, id) : new Notification.Builder(a);
+            Notification n = b.setContentTitle("Caixa preta " + rotulo + " disponível")
+                    .setContentText("Toque para instalar (ou abra o app e toque em Atualizar app)")
+                    .setSmallIcon(R.drawable.ic_launcher)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(2, n);
+            Log2("caixa", "app-update: notificação gravada (id 2)");
+        } catch (Exception e) {
+            Log2("caixa", "app-update: falta notificar (" + e + ")");
+        }
+    }
+
+    private static void Log2(String tag, String msg) {
+        android.util.Log.i(tag, msg);
+    }
+
+    /**
+     * Confere o sha256 do APK baixado contra caixa-preta.apk.sha256 (habeas,
+     * senão github). Download incompleto/alterado vira linha "falta:".
+     * Devolve o sha256 real (para as preferências e o beacon).
+     */
+    private static String verificarSha(File dst, Log log) {
+        String esperado = null;
+        for (String url : new String[]{
+                Upload.HC_BASE + "/api/box/caixa-preta.apk.sha256",
+                "https://github.com/" + Kit.REPO + "/releases/latest/download/caixa-preta.apk.sha256"}) {
+            String body = Kit.httpGet(url);
+            if (body == null) {
+                continue;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("[0-9a-f]{64}").matcher(body.toLowerCase());
+            if (m.find()) {
+                esperado = m.group();
+                break;
+            }
+        }
+        String real = sha256(dst);
+        if (esperado == null) {
+            log.line("app-update: sha256: sem caixa-preta.apk.sha256 — pulando a conferência");
+            return real;
+        }
+        log.line(esperado.equals(real)
+                ? "app-update: sha256 ok (" + real.substring(0, 12) + "...)"
+                : "app-update: falta: sha256 difere (esperado " + esperado.substring(0, 12)
+                        + "..., real " + (real == null ? "?" : real.substring(0, 12)) + "...)");
+        return real;
+    }
+
+    /** sha256 hex do arquivo ou null. */
+    private static String sha256(File f) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+            in.close();
+            byte[] d = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Abre o instalador: FileProvider no API ≥24, Uri.fromFile abaixo. */
-    private static void abrirInstalador(Activity a, File apk, Log log) {
+    private static void abrirInstalador(Activity a, File apk, String rotulo, Log log) {
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(uriDe(a, apk), "application/vnd.android.package-archive");
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -183,7 +311,8 @@ public final class AppUpdate {
         }
         try {
             a.startActivity(i);
-            log.line("app-update: instalador aberto (mesma assinatura: atualiza por cima)");
+            log.line("app-update: toque em Instalar para ir para a " + rotulo
+                    + " (mesma assinatura: atualiza por cima)");
         } catch (Exception e) {
             log.line("falta: abrir instalador (" + e + ")");
         }

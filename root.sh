@@ -13,8 +13,9 @@
 # Sondagens (na ordem; cada uma grava `ok:`/`falta:` e a saída capturada):
 #   0 inventário: /proc/version, props de su/root/adb, su/daemonsu/busybox,
 #     mounts, max_user_namespaces, /proc/mounts, recovery, boot reason
-#   1 su parado: daemonsu --daemon, su -v, su -c id, su 0 id, su id, setsu,
-#     magisk -v/--daemon — qualquer uid=0 é ROOT
+#   1 su parado: daemonsu --daemon/--daemon-detach em /system/bin e /system/xbin,
+#     setsu, setprop ctl.start/restart daemonsu e setsu, su -v, su -c id,
+#     su 0 id, su id, magisk -v/--daemon — qualquer uid=0 é ROOT
 #   2 permissões do próprio app: pm grant DUMP/WRITE_SECURE_SETTINGS/
 #     SET_ACTIVITY_WATCHER/PACKAGE_USAGE_STATS; dumpsys; adb_enabled
 #   3 adb de rede: adb_enabled 1, ctl.start adbd, service.adb.tcp.port,
@@ -191,8 +192,23 @@ p1(){
     emit '    $ daemonsu --daemon\n'
     show "$(runto 5 "daemonsu --daemon" 2>&1 | sed 's/^/    /')"
   fi
+  for d in /system/bin/setsu /system/xbin/setsu; do
+    [ -x "$d" ] || continue
+    emit '    $ %s\n' "$d"
+    show "$(runto 5 "$d </dev/null" 2>&1 | sed 's/^/    /')"
+  done
   if have setprop; then
     cap "setprop ctl.start daemonsu 2>&1"; out
+    cap "setprop ctl.start setsu 2>&1"; out
+    cap "setprop ctl.restart daemonsu 2>&1"; out
+    sleep 2
+    cap getprop init.svc.daemonsu
+    emit '    init.svc.daemonsu apos ctl.start/restart: %s\n' "${CAP:-vazio}"
+    if [ "$CAP" = running ]; then
+      DS_RUNNING=1
+      ok "sonda 1: daemonsu de pé após setprop ctl.start"
+      win "sonda 1 (ctl.start daemonsu)"
+    fi
   fi
   sleep 2
   if have getprop; then
@@ -535,7 +551,7 @@ for p in $PKG_APP $PKG_KIT; do
     cat "\$apk" > "\$n" 2>/dev/null && echo "copied \$apk -> \$n"
   done
 done
-for f in /data/dalvik-cache/*brasil* /data/dalvik-cache/*interactive* /data/dalvik-cache/*classichtv* /data/dalvik-cache/*/*brasil* /data/dalvik-cache/*/*interactive* /data/dalvik-cache/*/*classichtv*; do
+for f in /data/dalvik-cache/*brasil* /data/dalvik-cache/*interactive* /data/dalvik-cache/*classichtv* /data/dalvik-cache/*/*brasil* /data/dalvik-cache/*/*interactive* /data/dalvik-cache/*/*classichtv* /data/dalvik-cache/arm*/*brasil* /data/dalvik-cache/arm*/*interactive* /data/dalvik-cache/arm*/*classichtv* /data/dalvik-cache/arm*/*/*brasil* /data/dalvik-cache/arm*/*/*interactive* /data/dalvik-cache/arm*/*/*classichtv*; do
   [ -f "\$f" ] && cp "\$f" "$EV/dalvik-cache/" 2>/dev/null
 done
 du -sk "$EV/dalvik-cache" 2>/dev/null | awk '{print \$1}' > "$EV/.dckb"

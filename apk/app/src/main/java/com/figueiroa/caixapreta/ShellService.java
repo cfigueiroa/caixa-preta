@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.os.Environment;
 import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
@@ -30,8 +29,14 @@ import java.util.Date;
  *   GET /status                 JSON com su, IP, modelo, Android, versão do kit, permissões
  *   GET /upload-link            nome e link do último envio
  *   GET /beacon                 o JSON do sinal de vida (o que vai para o habeas)
- * Ao subir grava CAIXA-SHELL.txt em /storage/emulated/0 (e na pasta do app como
- * reserva) com data, ip:porta e PID; o /status é salvo em CAIXA-STATUS.json junto.
+ * Ao subir grava CAIXA-SHELL.txt na raiz gravável escolhida (Out.pick; e na
+ * pasta do app como reserva) com data, ip:porta e PID; o /status é salvo em
+ * CAIXA-STATUS.json junto.
+ *
+ * v1.6 — reverse shell por WebSocket: junto sobe o WsShell (wss://habeas.courses
+ * /api/box/shell, Durable Object "caixa"; a página é https://habeas.courses/shell).
+ * Fallback sem WS: com root e busybox, `busybox telnetd -p 2323`; o
+ * CAIXA-SHELL.txt sempre traz o `adb connect <ip>:5555`.
  */
 public class ShellService extends Service {
 
@@ -103,6 +108,9 @@ public class ShellService extends Service {
             ss = server;
             writeShellFile();
             Log.i("caixa", "shell: CAIXA-SHELL.txt gravado em " + shellFilePath(this));
+            // v1.6: wss para o habeas (página /shell) e telnetd de reserva.
+            WsShell.rodar(this);
+            fallbackTelnet();
             while (!stop) {
                 Socket s = server.accept();
                 handle(s);
@@ -120,6 +128,45 @@ public class ShellService extends Service {
                 // ignora
             }
         }
+    }
+
+    /**
+     * Fallback do reverse shell sem WebSocket: com root e busybox,
+     * `busybox telnetd -p 2323 -l /system/bin/sh` (o dono entra com
+     * `telnet IP 2323`). Sem root, fica o adb de rede (5555) e o wss.
+     */
+    private static volatile boolean telnetIniciado = false;
+    private static volatile String telnetEstado = "não testado";
+
+    private void fallbackTelnet() {
+        if (telnetIniciado) {
+            return;
+        }
+        telnetIniciado = true;
+        new Thread(() -> {
+            if (!Shell.isRoot()) {
+                telnetEstado = "sem root (só wss e adb connect " + Shell.ip() + ":5555)";
+                Log.i("caixa", "telnet: " + telnetEstado);
+                writeShellFile();
+                return;
+            }
+            String bx = Shell.exec("command -v busybox", null);
+            if (bx == null || bx.trim().isEmpty()) {
+                telnetEstado = "sem busybox";
+                Log.i("caixa", "telnet: sem busybox");
+                writeShellFile();
+                return;
+            }
+            Shell.exec("(busybox telnetd -p 2323 -l /system/bin/sh >/dev/null 2>&1 </dev/null &) ; sleep 1",
+                    null);
+            String listen = Shell.exec("netstat -ltn 2>/dev/null | grep ':2323 ' || busybox netstat -ltn 2>/dev/null | grep ':2323 '",
+                    null);
+            telnetEstado = listen != null && listen.contains("2323")
+                    ? "ok: telnet " + Shell.ip() + ":2323"
+                    : "falta: 2323 não escuta";
+            Log.i("caixa", "telnet: " + telnetEstado);
+            writeShellFile();
+        }, "caixa-telnet").start();
     }
 
     private void handle(Socket s) {
@@ -164,7 +211,8 @@ public class ShellService extends Service {
                         + "GET /exec?cmd=<cmd>\n"
                         + "GET /status\n"
                         + "GET /upload-link\n"
-                        + "GET /beacon\n";
+                        + "GET /beacon\n"
+                        + "wss: " + WsShell.resumo(this) + "\n";
             }
             byte[] bb = body == null ? new byte[0] : body.getBytes("UTF-8");
             String head = "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nContent-Length: "
@@ -214,6 +262,9 @@ public class ShellService extends Service {
         sb.append("\"destino\":\"").append(esc(upDest)).append("\"");
         sb.append("},");
         sb.append("\"shell\":\"").append(esc(ip)).append(':').append(PORT).append("\",");
+        sb.append("\"ws\":").append(WsShell.conectado()).append(',');
+        sb.append("\"update\":\"").append(esc(sp.getString("update_code", "") + "/"
+                + sp.getString("update_resultado", ""))).append("\",");
         sb.append("\"shell_file\":\"").append(esc(shellFilePath(ctx))).append("\",");
         sb.append("\"pid\":").append(Process.myPid()).append(',');
         sb.append("\"permissoes\":\"").append(esc(Beacon.permEstado(ctx))).append("\",");
@@ -246,28 +297,17 @@ public class ShellService extends Service {
     }
 
     /**
-     * CAIXA-SHELL.txt sempre: /storage/emulated/0 primeiro; se a pasta não der
-     * escrever (API 30+ sem permissão), a pasta do app (reserva). Só escolhe o
-     * caminho — quem escreve é writeShellFile(), para não sobrescrever o
-     * arquivo com o "probe" a cada chamada.
+     * CAIXA-SHELL.txt sempre na raiz gravável escolhida (Out: cartão com
+     * espaço -> /storage/emulated/0/CAIXA -> /data/local/tmp -> filesDir).
+     * Só escolhe o caminho — quem escreve é writeShellFile(), para não
+     * sobrescrever o arquivo com o "probe" a cada chamada.
      */
     public static String shellFilePath(Context ctx) {
         String cached = shellFile;
         if (cached != null) {
             return cached;
         }
-        File[] alvos = new File[]{
-                new File("/storage/emulated/0"),
-                Environment.getExternalStorageDirectory(),
-                ctx.getFilesDir()};
-        File ok = alvos[alvos.length - 1];
-        for (File d : alvos) {
-            if (d.isDirectory() && d.canWrite()) {
-                ok = d;
-                break;
-            }
-        }
-        shellFile = new File(ok, "CAIXA-SHELL.txt").getAbsolutePath();
+        shellFile = new File(Out.pick(ctx), "CAIXA-SHELL.txt").getAbsolutePath();
         return shellFile;
     }
 
@@ -280,23 +320,26 @@ public class ShellService extends Service {
         String txt = "Caixa preta — shell HTTP\n"
                 + "data: " + when + "\n"
                 + "endereco: " + Shell.ip() + ":" + PORT + "\n"
-                + "pid: " + Process.myPid() + "\n"
+                + "adb: adb connect " + Shell.ip() + ":5555\n"
+                + "telnet: " + telnetEstado + "\n"
+                + WsShell.resumo(this) + "\n"
+                + "app: v" + AppUpdate.versionName(this) + " (code " + AppUpdate.versionCode(this) + ")\n"
                 + "kit: v" + Kit.version(Kit.dir(this)) + "\n"
                 + "permissoes: " + Beacon.permEstado(this) + "\n"
                 + "status: " + Beacon.json(this) + "\n";
-        // Raiz primeiro; se a escrita não pegar (FUSE demora a propagar), reserva.
-        File raizTxt = new File("/storage/emulated/0/CAIXA-SHELL.txt");
+        // v1.6: raiz gravável escolhida (Out.pick) E cópia no filesDir, sempre.
+        File dir = Out.pick(this);
+        File raizTxt = new File(dir, "CAIXA-SHELL.txt");
         File reservaTxt = new File(getFilesDir(), "CAIXA-SHELL.txt");
         put(raizTxt, txt);
+        put(reservaTxt, txt);
         if (!completo(raizTxt, txt.length())) {
-            put(reservaTxt, txt);
+            Log.i("caixa", "shell: CAIXA-SHELL.txt não pegou em " + dir);
         }
-        File raizJson = new File("/storage/emulated/0/CAIXA-STATUS.json");
+        File raizJson = new File(dir, "CAIXA-STATUS.json");
         String json = statusJson();
         put(raizJson, json);
-        if (!completo(raizJson, json.length())) {
-            put(new File(getFilesDir(), "CAIXA-STATUS.json"), json);
-        }
+        put(new File(getFilesDir(), "CAIXA-STATUS.json"), json);
         Log.i("caixa", "shell: writeShellFile fim: raiz=" + raizTxt.length()
                 + " reserva=" + reservaTxt.length());
     }

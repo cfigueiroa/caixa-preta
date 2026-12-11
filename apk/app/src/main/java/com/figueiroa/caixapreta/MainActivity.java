@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
             }, "caixa-beacon").start();
         }
     };
-    /** Shell remoto pela caixa de entrada: GET CAIXA-CMD.txt a cada 30 s. */
+    /** Shell remoto pela caixa de entrada: GET CAIXA-CMD.txt a cada 2 s (v1.6). */
     private final Runnable pollTask = new Runnable() {
         @Override
         public void run() {
@@ -533,6 +533,11 @@ public class MainActivity extends Activity {
                 String rr = Shell.exec("sh " + rootSh + " " + getFilesDir(), null);
                 log(rr == null ? "root.sh: sem saida" : rr.trim());
                 log("root.txt: " + rootTxt);
+                // v1.6: root.txt e CAIXA-SHELL.txt sempre na raiz gravável
+                // escolhida (cópia fica no filesDir); a coleta os inclui no tar.
+                File raizGrav = Out.pick(this);
+                copiarArquivo(new File(getFilesDir(), "root.txt"),
+                        new File(raizGrav, "root.txt"));
                 log("-- 3. shell :2222 + CAIXA-SHELL.txt");
                 log("shell: http://" + Shell.ip() + ":" + ShellService.PORT + " | "
                         + ShellService.shellFilePath(this));
@@ -598,102 +603,129 @@ public class MainActivity extends Activity {
      * O trabalho da coleta, sem busy (o botão e o autopiloto chamam cada um).
      * push=true: coleta.sh também tenta subir (habeas -> github -> scp) dentro
      * do aparelho; o Java sobe de qualquer forma no fim.
+     * v1.6: o dir de saída é escolhido por espaço livre (Out.candidatos:
+     * volumes em /storage e /storage/emulated/0/CAIXA mais espaço livre
+     * primeiro; gravável com root quando o probe Java falha) e, se o tar sair
+     * vazio (rc!=0 ou 0 bytes — o /data da caixa em 99% e o FUSE sem espaço
+     * faziam isso), cai para o próximo dir com "falta:" no log. Com root a
+     * coleta roda com `su -c` (o cartão 755 root e o /data/data ficam legíveis).
      */
     private void coletar(boolean push) {
-        {
-                File kitDir = Kit.dir(this);
-                File out = outDir();
-                out.mkdirs();
-                log("== coleta ==");
-                log("kit: " + kitDir.getAbsolutePath());
-                log("saida: " + out.getAbsolutePath());
-                log("raiz: " + Beacon.raiz().getAbsolutePath() + " visivel=" + Beacon.raizVisivel());
-                log("permissoes: " + Beacon.permEstado(this));
-                File shellTxt = new File("/storage/emulated/0/CAIXA-SHELL.txt");
-                log("CAIXA-SHELL.txt: " + (shellTxt.isFile() ? shellTxt.getAbsolutePath()
-                        : "ausente na raiz (reserva: " + getFilesDir() + "/CAIXA-SHELL.txt)"));
-                String cmd = "sh " + kitDir.getAbsolutePath() + "/coleta.sh "
-                        + out.getAbsolutePath() + " --app" + (push ? "" : " --no-push");
-                String all = Shell.exec(cmd, this::log);
-                String outDir = lastLine(all);
-                log("== destino ==");
-                File tgz = latestTgz(out);
-                String[] res = null;
-                String name = null;
-                SharedPreferences.Editor rodou = sp0().edit();
-                rodou.putBoolean("coleta_rods", tgz != null);
-                rodou.apply();
-                if (tgz != null) {
-                    name = tgz.getName();
-                    res = Upload.toHabeas(tgz, name, this::log);
-                    if (res == null) {
-                        res = githubTry(tgz, out);
-                    }
-                } else {
-                    log("falta: nenhum CAIXA_*.tar.gz em " + out);
-                }
-                SharedPreferences sp = getSharedPreferences("caixa", MODE_PRIVATE);
-                String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
-                SharedPreferences.Editor ed = sp.edit();
-                if (outDir != null && !outDir.isEmpty()) {
-                    ed.putString("ultima_coleta", new File(outDir).getName());
-                }
-                if (res != null) {
-                    ed.putString("upload_nome", name);
-                    ed.putString("upload_url", res[1]);
-                    ed.putString("upload_destino", res[0]);
-                    ed.putString("upload_quando", when);
-                    log("== enviado ==");
-                    log("nome: " + name);
-                    log("link: " + res[1]);
-                } else {
-                    write(new File(out, "CAIXA_NOPUSH.txt"),
-                            "coleta em " + when + "\n" + (outDir == null ? "" : outDir) + "\n"
-                                    + (tgz == null ? "sem tar.gz\n" : tgz.getAbsolutePath() + "\n"));
-                    log("falta: nenhum destino funcionou — gravei CAIXA_NOPUSH.txt");
-                }
-                ed.apply();
-                refreshStatus();
+        File kitDir = Kit.dir(this);
+        log("== coleta ==");
+        log("kit: " + kitDir.getAbsolutePath());
+        log("raiz: " + Beacon.raiz().getAbsolutePath() + " visivel=" + Beacon.raizVisivel());
+        log("permissoes: " + Beacon.permEstado(this));
+        File shellTxt = new File("/storage/emulated/0/CAIXA-SHELL.txt");
+        log("CAIXA-SHELL.txt: " + (shellTxt.isFile() ? shellTxt.getAbsolutePath()
+                : "ausente na raiz (reserva: " + getFilesDir() + "/CAIXA-SHELL.txt)"));
+        File ultimo = null;
+        List<File> cands = Out.candidatos(this);
+        log("saida: candidatos (mais espaço livre primeiro):");
+        for (File f : cands) {
+            log("  - " + f.getAbsolutePath() + " (" + Out.statTxt(f)
+                    + (Out.escrevivel(f) ? ", gravável" : ", NÃO gravável") + ")");
         }
+        boolean root = Shell.isRoot();
+        for (File out : cands) {
+            ultimo = out;
+            out.mkdirs();
+            log("saida: " + out.getAbsolutePath() + " (" + Out.statTxt(out) + ")");
+            if (!Out.escrevivel(out)) {
+                log("falta: " + out + " não é gravável — próximo candidato");
+                continue;
+            }
+            copiarRaiz(Beacon.raiz(), out);
+            String cmd = "sh " + kitDir.getAbsolutePath() + "/coleta.sh --out="
+                    + out.getAbsolutePath() + " --app" + (push ? "" : " --no-push");
+            // Com root, su -c: o cartão root:everybody 755 e o /data/data
+            // (dalvik-cache, base.apk instalado) ficam dentro do tar.
+            String all = root ? Shell.run(cmd, this::log) : Shell.exec(cmd, this::log);
+            log("coleta.sh: " + (root ? "su -c" : "sh -c"));
+            String outDir = lastLine(all);
+            File tgz = latestTgz(out);
+            if (tgz == null || tgz.length() == 0) {
+                log("falta: tar vazio (rc=" + rcDe(all) + ", tamanho="
+                        + (tgz == null ? "ausente" : tgz.length()) + " em " + out
+                        + ") — tentando o próximo dir");
+                continue;
+            }
+            log("== destino ==");
+            sp0().edit().putBoolean("coleta_rods", true).apply();
+            String name = tgz.getName();
+            String[] res = Upload.toHabeas(tgz, name, this, this::log);
+            if (res == null) {
+                res = githubTry(tgz, out);
+            }
+            SharedPreferences sp = getSharedPreferences("caixa", MODE_PRIVATE);
+            String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
+            SharedPreferences.Editor ed = sp.edit();
+            if (outDir != null && !outDir.isEmpty()) {
+                ed.putString("ultima_coleta", new File(outDir).getName());
+            }
+            if (res != null) {
+                ed.putString("upload_nome", name);
+                ed.putString("upload_url", res[1]);
+                ed.putString("upload_destino", res[0]);
+                ed.putString("upload_quando", when);
+                log("== enviado ==");
+                log("nome: " + name);
+                log("link: " + res[1]);
+            } else {
+                write(new File(out, "CAIXA_NOPUSH.txt"),
+                        "coleta em " + when + "\n" + (outDir == null ? "" : outDir) + "\n"
+                                + tgz.getAbsolutePath() + "\n");
+                log("falta: nenhum destino funcionou — gravei CAIXA_NOPUSH.txt");
+            }
+            ed.apply();
+            refreshStatus();
+            return;
+        }
+        log("falta: nenhum CAIXA_*.tar.gz > 0 em nenhum dir de saída");
+        String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
+        write(new File(ultimo, "CAIXA_NOPUSH.txt"), "coleta em " + when + "\nsem tar.gz\n");
+        sp0().edit().putBoolean("coleta_rods", false).apply();
+        refreshStatus();
+    }
+
+    /** O último "(rc=N)" da saída do coleta.sh (para a linha "tar vazio"). */
+    private static String rcDe(String all) {
+        if (all == null) {
+            return "?";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("tar[^\\n]*?\\(rc=(-?\\d+)\\)").matcher(all);
+        String rc = "?";
+        while (m.find()) {
+            rc = m.group(1);
+        }
+        return rc;
     }
 
     private SharedPreferences sp0() {
         return getSharedPreferences("caixa", MODE_PRIVATE);
     }
 
-    /**
-     * /storage/emulated/0/CAIXA se der escrever (raiz real, não o symlink
-     * /sdcard); senão /sdcard/CAIXA; por último o dir do app. Antes da coleta,
-     * copia de lá para cá o CAIXA-SHELL.txt, a .properties e os tokens da raiz.
-     */
-    private File outDir() {
-        File raiz = Beacon.raiz();
-        File alvo = new File(raiz, "CAIXA");
-        if (escrevivel(raiz) || escrevivel(alvo.getParentFile())) {
-            copiarRaiz(raiz, alvo);
-            return alvo;
+    /** Copia um arquivo (se existir) para o destino; loga ok/falta. */
+    private void copiarArquivo(File de, File para) {
+        if (!de.isFile()) {
+            log("falta: " + de.getName() + " ausente (" + de.getParent() + ")");
+            return;
         }
-        File sd = Environment.getExternalStorageDirectory();
-        if (!sd.equals(raiz) && (escrevivel(sd) || escrevivel(new File(sd, "CAIXA").getParentFile()))) {
-            copiarRaiz(sd, new File(sd, "CAIXA"));
-            return new File(sd, "CAIXA");
-        }
-        File mine = new File(getFilesDir(), "CAIXA");
-        copiarRaiz(raiz, mine);
-        return mine;
-    }
-
-    private static boolean escrevivel(File d) {
-        if (d == null || (!d.isDirectory() && !d.exists())) {
-            return false;
-        }
-        File probe = new File(d, ".caixa-write-test");
         try {
-            boolean ok = probe.createNewFile();
-            probe.delete();
-            return ok;
+            para.getParentFile().mkdirs();
+            FileInputStream in = new FileInputStream(de);
+            FileOutputStream out = new FileOutputStream(para);
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                out.write(buf, 0, r);
+            }
+            in.close();
+            out.close();
+            log("copiado: " + de.getName() + " -> " + para.getAbsolutePath());
         } catch (Exception e) {
-            return false;
+            log("falta: copiar " + de.getName() + " (" + e + ")");
         }
     }
 

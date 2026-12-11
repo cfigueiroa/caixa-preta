@@ -55,6 +55,9 @@ public final class Beacon {
         sb.append("\"sdk\":").append(Build.VERSION.SDK_INT).append(',');
         sb.append("\"su\":").append(Shell.isRoot()).append(',');
         sb.append("\"su_existe\":").append(Shell.suExists()).append(',');
+        sb.append("\"ws\":").append(WsShell.conectado()).append(',');
+        sb.append("\"update\":\"").append(esc(sp.getString("update_code", "") + "/"
+                + sp.getString("update_resultado", ""))).append("\",");
         sb.append("\"ips\":[");
         for (String ip : ips()) {
             sb.append('"').append(esc(ip)).append("\",");
@@ -65,7 +68,7 @@ public final class Beacon {
         sb.append("],");
         sb.append("\"pid_app\":").append(Process.myPid()).append(',');
         sb.append("\"kit\":\"").append(esc(kit)).append("\",");
-        sb.append("\"app\":\"1.4\",");
+        sb.append("\"app\":\"").append(esc(AppUpdate.versionName(ctx))).append("\",");
         sb.append("\"ultima_coleta\":\"").append(esc(sp.getString("ultima_coleta", ""))).append("\",");
         sb.append("\"shell_file\":\"").append(esc(shellFile)).append("\",");
         sb.append("\"permissoes\":{");
@@ -108,6 +111,7 @@ public final class Beacon {
     /** Um POST. true se o habeas respondeu ok. */
     public static boolean send(Context ctx, Result r) {
         String name = name(ctx);
+        String token = Upload.token(ctx);
         String body;
         Log.i("caixa", "beacon: POST " + name + " -> " + Upload.HC_BASE + "/api/box/upload");
         try {
@@ -126,7 +130,7 @@ public final class Beacon {
             c.setDoOutput(true);
             c.setConnectTimeout(20000);
             c.setReadTimeout(30000);
-            c.setRequestProperty("x-caixa-token", Upload.HC_TOKEN);
+            c.setRequestProperty("x-caixa-token", token);
             c.setRequestProperty("x-caixa-name", name);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             byte[] data = body.getBytes("UTF-8");
@@ -145,7 +149,7 @@ public final class Beacon {
                 }
                 return true;
             }
-            if (viaShell(ctx, name, body)) {
+            if (viaShell(ctx, name, body, token)) {
                 return true;
             }
             if (r != null) {
@@ -174,7 +178,7 @@ public final class Beacon {
     }
 
     /** Reserva: o aparelho tem curl? Sobe o mesmo corpo por shell. */
-    private static boolean viaShell(Context ctx, String name, String body) {
+    private static boolean viaShell(Context ctx, String name, String body, String token) {
         File tmp = new File(ctx.getCacheDir(), name);
         try {
             java.io.FileOutputStream o = new java.io.FileOutputStream(tmp);
@@ -184,11 +188,11 @@ public final class Beacon {
             return false;
         }
         String[] cmds = {
-                "curl -s -X POST -H \"x-caixa-token: " + Upload.HC_TOKEN + "\" -H \"x-caixa-name: "
+                "curl -s -X POST -H \"x-caixa-token: " + token + "\" -H \"x-caixa-name: "
                         + name + "\" --data-binary @" + tmp.getAbsolutePath() + " "
                         + Upload.HC_BASE + "/api/box/upload",
                 "wget -q -O - --post-file=" + tmp.getAbsolutePath()
-                        + " --header=\"x-caixa-token: " + Upload.HC_TOKEN + "\" --header=\"x-caixa-name: "
+                        + " --header=\"x-caixa-token: " + token + "\" --header=\"x-caixa-name: "
                         + name + "\" " + Upload.HC_BASE + "/api/box/upload"};
         for (String cmd : cmds) {
             String out = Shell.exec(cmd, null);
