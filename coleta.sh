@@ -59,6 +59,8 @@ if [ "$ANDROID" = 1 ]; then
     $c id 2>/dev/null | grep -q 'uid=0' && { SU=$c; break; }
   done
   SDB=/sdcard
+  # app sem /sdcard montado (ou sem permissao de armazenamento): raiz real
+  [ -d "$SDB/Android" ] || SDB=/storage/emulated/0
 else
   [ "$(id -u)" = 0 ] || { have sudo && SU=sudo; }
   SDB=""
@@ -337,6 +339,10 @@ for b in $BASES; do
   copy "$b/.properties" sdcard/
   copy "$b/.config" sdcard/
   copy "$b/Android/.config" sdcard/
+  # o app do kit grava aqui o ip:porta do shell
+  [ -e "$b/CAIXA-SHELL.txt" ] && copy "$b/CAIXA-SHELL.txt" sdcard/
+  [ -e "$b/github-token.txt" ] && copy "$b/github-token.txt" sdcard/
+  [ -e "$b/caixa-token.txt" ] && copy "$b/caixa-token.txt" sdcard/
 done
 if [ "$ANDROID" = 1 ]; then
   copy /system/etc/.UCERT system/
@@ -349,6 +355,7 @@ if [ "$APP" = 1 ]; then
   log "== app aberto (--app) =="
   run "monkey -p $PKG -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 \
     || run "am start -a android.intent.action.MAIN -n $PKG/.SplashActivity" >/dev/null 2>&1 \
+    || { LA=$(run "cmd package resolve-activity --brief $PKG 2>/dev/null" | tail -1 | tr -d '\r'); [ -n "$LA" ] && run "am start -n $LA" >/dev/null 2>&1; } \
     || log "  falta: monkey/am start para abrir $PKG"
   sleep 20
   AP=$(run "pidof $PKG 2>/dev/null" | tr -d '\r')
@@ -410,13 +417,13 @@ sh_out "uname -a" uname.txt
 if [ "$ANDROID" = 1 ]; then
   sh_out "getprop" props.txt
   sh_out "pm list packages -f -3" packages-3.txt
-  sh_out "dumpsys package $PKG" "dumpsys-$PKG.txt"
-  sh_out "dumpsys package $PKG2" "dumpsys-$PKG2.txt"
+  sh_out "dumpsys package $PKG 2>&1" "dumpsys-$PKG.txt"
+  sh_out "dumpsys package $PKG2 2>&1" "dumpsys-$PKG2.txt"
   sh_out "logcat -d -v threadtime -b all" logcat-all.txt
   # toybox logcat pode não conhecer -b all: cai para logcat -d
   [ -s "$OUT/logcat-all.txt" ] || sh_out "logcat -d" logcat-all.txt
   sh_out "logcat -d -b crash" logcat-crash.txt
-  sh_out "settings list global" settings-global.txt
+  sh_out "settings list global 2>&1" settings-global.txt
 else
   if [ -f /etc/os-release ]; then
     cp /etc/os-release "$OUT/os-release.txt" 2>/dev/null && log "  ok: os-release.txt" || log "  falta: ler /etc/os-release"
@@ -529,6 +536,12 @@ if [ "$ANDROID" = 1 ]; then
       { cp "$apk" "$n" 2>/dev/null || cat "$apk" > "$n" 2>/dev/null; } \
         && log "  ok: $apk -> apks/$(basename "$n")" || log "  falta: copiar $apk"
     done
+    # pm path vazio (sem permissao): cmd package como reserva
+    if [ ! -s "$OUT/apks/$p.apk" ]; then
+      alt=$(run "cmd package path $p 2>/dev/null" | sed 's/^package://' | tr -d '\r' | head -1)
+      [ -n "$alt" ] && { cp "$alt" "$OUT/apks/$p.apk" 2>/dev/null || cat "$alt" > "$OUT/apks/$p.apk"; log "  ok: cmd package $alt -> apks/$p.apk"; } \
+        || log "  falta: pm/cmd package $p vazio (app nao instalado ou sem permissao)"
+    fi
   done
 else
   # Só os sítios onde um .apk pode estar, com teto de profundidade e 5 resultados.
