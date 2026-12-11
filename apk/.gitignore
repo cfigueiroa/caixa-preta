@@ -1,0 +1,7 @@
+# Build do Gradle e do APK (só a fonte e o keystore vão para o git).
+.gradle/
+build/
+dist/
+local.properties
+# Cópia do kit embutida no APK: o build.sh gera a partir dos arquivos da raiz do repo.
+app/src/main/assets/kit/
