@@ -76,8 +76,9 @@ apague o `CAIXA-PRONTO.txt` e replugue.
   (abre o app 20 s antes), `--frida` (também grava o que o app fala na rede:
   `portal-ssl.txt`, via `ssl-hook.js`), `--heap` (informações de memória;
   administrador para smaps), `--shell` (acesso remoto pra casa entrar),
-  `--root` (também roda a sonda de root — seção 4b), `/caminho` do pendrive.
-  O que faltar vira linha `falta:` no `00-log.txt`.
+  `--root` (também roda a sonda de root — seção 4b), `--out=/caminho` (força o
+  dir de saída; é o que o app usa), `/caminho` do pendrive. O que faltar vira
+  linha `falta:` no `00-log.txt`.
 
 ## 4b. Virar root na caixa (`root.sh`)
 
@@ -133,9 +134,10 @@ próximo passo.
 
 Tenta, na ordem, a primeira que funcionar:
 
-1. **habeas.courses**: `POST` do `.tar.gz` com `caixa-token.txt` do pendrive
-   (ou o default documentado no README do campus). Arquivo grande (>100 MB):
-   sobe em partes de 50 MB sozinho.
+1. **habeas.courses**: `POST` do `.tar.gz` com `caixa-token.txt` do pendrive,
+   env `CAIXA_TOKEN` ou o default `0a0282c24e7607b4228fd839358734b9` (o campus
+   aceita também o antigo `c5569914b09edaec54d563d66717b460`). Arquivo grande
+   (>100 MB): sobe em partes de 50 MB sozinho.
 2. **GitHub**: com `github-token.txt`/`gh auth token`, clona este repo e faz
    push; sem `git`, sobe como release com o `.tar.gz` e o `MANIFESTO.txt`.
 3. **scp**: copia pro Mac de casa (`caio@mac-a.local:` por padrão, ou

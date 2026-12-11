@@ -11,6 +11,7 @@
 #   sh coleta.sh --shell           # abre acesso remoto na caixa (ssh; tailscale/cloudflared se houver)
 #   sh coleta.sh --root            # força a sonda de root (roda root.sh ao lado; grava root.txt)
 #   sh coleta.sh --no-push         # não sobe em lugar nenhum (fica só no pendrive)
+#   sh coleta.sh --out=/caminho    # força o dir de saída (mesmo que o 1º argumento)
 #   sh coleta.sh --token=ghp_xxx   # token do GitHub direto
 #   sh coleta.sh --url=https://x   # base do habeas (default https://habeas.courses)
 #   sh coleta.sh --hc-token=xxx    # token do habeas direto
@@ -27,7 +28,7 @@
 PKG=com.interactive.brasiliptv
 PKG2=com.swl.classichtvmarket
 REPO=cfigueiroa/caixa-preta
-HC_TOKEN_DEFAULT=c5569914b09edaec54d563d66717b460
+HC_TOKEN_DEFAULT=0a0282c24e7607b4228fd839358734b9  # o campus aceita também o antigo c556…7b460
 TS=$(date +%Y%m%d_%H%M)
 NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; APP=0; SHELLSETUP=0; ROOTSETUP=0
 PEND_ARG=""; TOKEN_ARG=""; HC_URL_ARG=""; HCTOKEN_ARG=""; SCP_ARG=""
@@ -42,6 +43,7 @@ for a in "$@"; do
     --shell) SHELLSETUP=1 ;;
     --root) ROOTSETUP=1 ;;
     --token=*) TOKEN_ARG=${a#--token=} ;;
+    --out=*) PEND_ARG=${a#--out=} ;;
     --url=*) HC_URL_ARG=${a#--url=} ;;
     --hc-token=*) HCTOKEN_ARG=${a#--hc-token=} ;;
     --scp=*) SCP_ARG=${a#--scp=} ;;
@@ -140,11 +142,24 @@ RULES_EOF
   exit 0
 fi
 
-# ---------- pendrive ----------
+# ---------- pendrive / raiz gravável ----------
+# v1.6: escolha por espaço livre (a caixa real: /data 99% cheio e o FUSE de
+# /storage/emulated dá "no space left", mas o cartão SD tem GB livres).
+# 1º /storage/<UUID> com >=200 MB livres e gravável; depois os demais sítios.
 writ(){ [ -d "$1" ] && touch "$1/.caixa-t" 2>/dev/null && { rm -f "$1/.caixa-t"; return 0; }; return 1; }
-find_pend(){
+LIVRE_MIN_KB=$((200 * 1024))   # 200 MB
+livre_kb(){ df -k "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
+total_kb(){ df -k "$1" 2>/dev/null | awk 'NR==2{print $2}'; }
+espaco_ok(){ K=$(livre_kb "$1"); [ -n "$K" ] && [ "$K" -ge "$LIVRE_MIN_KB" ] 2>/dev/null; }
+find_pend(){ # $1 (opcional): dir a pular (o que já falhou)
+  for d in /storage/*/; do
+    case "$d" in *emulated*) continue ;; esac
+    [ "${d%/}" = "$1" ] && continue
+    writ "$d" && espaco_ok "$d" && { echo "${d%/}"; return 0; }
+  done
   for d in /media/$USER/*/ /media/*/ /run/media/$USER/*/ /run/media/*/*/ /Volumes/*/ /mnt/usb*/ /mnt/*/ /storage/*/ /mnt/media_rw/*/; do
     case "$d" in *emulated*) continue ;; esac
+    [ "${d%/}" = "$1" ] && continue
     writ "$d" && { echo "${d%/}"; return 0; }
   done
   [ "$ANDROID" = 1 ] && { writ /sdcard && { echo /sdcard; return 0; }; }
@@ -157,9 +172,10 @@ if [ -z "$PEND" ]; then
   exit 1
 fi
 PEND=${PEND%/}
+KL=$(livre_kb "$PEND"); KT=$(total_kb "$PEND")
+say "SAÍDA: $PEND (livre: ${KL:-?} KB, total: ${KT:-?} KB)"
 OUT=$PEND/CAIXA_$TS
 mkdir -p "$OUT" || { say "Não escrevi em $PEND"; exit 1; }
-say "SAÍDA: $OUT"
 if [ "$ANDROID" = 1 ]; then log "plataforma: android | administrador: ${SU:-não} | pendrive: $PEND"
 else log "plataforma: linux | administrador: ${SU:-não} | pendrive: $PEND"; fi
 # testa o administrador uma vez: su/sudo sem tty falha agora e falharia em tudo depois
@@ -338,6 +354,10 @@ fi
 
 # ---------- 1. arquivos do app (destravam os 430 blobs) ----------
 log "== 1. arquivos do app =="
+# raiz gravável escolhida: CAIXA-SHELL.txt e root.txt sempre no tar (v1.6)
+for f in CAIXA-SHELL.txt root.txt; do
+  [ -e "$PEND/$f" ] && copy "$PEND/$f" raiz/
+done
 # shellcheck disable=SC2086
 for b in $BASES; do
   copy "$b/.properties" sdcard/
@@ -605,8 +625,30 @@ else
 fi
 rm -f "$OUT/.arquivos"
 TGZ=$PEND/CAIXA_$TS.tar.gz
+tgz_ok(){ S=$(wc -c < "$TGZ" 2>/dev/null | tr -d ' '); [ -n "$S" ] && [ "$S" -gt 0 ] 2>/dev/null; }
+tar_em(){ # tar no dir atual; rc e tamanho conferidos (v1.6)
+  rm -f "$TGZ" 2>/dev/null
+  ( cd "$PEND" && tar -czf "$TGZ" "CAIXA_$TS" )
+  RC=$?
+  if [ "$RC" = 0 ] && tgz_ok; then return 0; fi
+  log "  falta: tar vazio (rc=$RC, $(wc -c < "$TGZ" 2>/dev/null | tr -d ' ') bytes em $PEND)"
+  return 1
+}
 if have tar; then
-  ( cd "$PEND" && tar -czf "$TGZ" "CAIXA_$TS" ) && log "  ok: $TGZ" || log "  falta: tar falhou ($TGZ)"
+  if tar_em; then
+    log "  ok: $TGZ"
+  else
+    # próximo dir com espaço: refaz o dir de coleta lá e tenta de novo
+    NEXT=$(find_pend "$PEND") || NEXT=""
+    if [ -n "$NEXT" ] && [ "$NEXT" != "$PEND" ]; then
+      log "  tentando o próximo dir: $NEXT (livre: $(livre_kb "$NEXT") KB)"
+      mkdir -p "$NEXT/CAIXA_$TS" 2>/dev/null && cp -R "$OUT/." "$NEXT/CAIXA_$TS/" 2>/dev/null
+      PEND=$NEXT; OUT=$PEND/CAIXA_$TS; TGZ=$PEND/CAIXA_$TS.tar.gz
+      tar_em && log "  ok: $TGZ"
+    else
+      log "  falta: nenhum outro dir com espaço para o tar"
+    fi
+  fi
 else
   log "  falta: tar (sem .tar.gz)"
 fi
@@ -745,6 +787,7 @@ if [ "$NOPUSH" != 1 ]; then
   HC_BASE=${HC_BASE%/}
   HC_TOKEN=$HCTOKEN_ARG
   [ -z "$HC_TOKEN" ] && [ -f "$PEND/caixa-token.txt" ] && HC_TOKEN=$(tr -d ' \r\n' < "$PEND/caixa-token.txt")
+  [ -z "$HC_TOKEN" ] && [ -n "${CAIXA_TOKEN:-}" ] && HC_TOKEN=$CAIXA_TOKEN
   [ -z "$HC_TOKEN" ] && HC_TOKEN=$HC_TOKEN_DEFAULT
   if [ -f "$TGZ" ]; then
     habeas_try && DEST_USED=habeas

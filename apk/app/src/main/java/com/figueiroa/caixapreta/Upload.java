@@ -1,5 +1,7 @@
 package com.figueiroa.caixapreta;
 
+import android.content.Context;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -15,10 +17,18 @@ import java.net.HttpURLConnection;
 public final class Upload {
 
     public static final String HC_BASE = "https://habeas.courses";
-    public static final String HC_TOKEN = "c5569914b09edaec54d563d66717b460";
     private static final int PART = 8 * 1024 * 1024;
 
     private Upload() {
+    }
+
+    /**
+     * Token do habeas (v1.6): caixa-token.txt na raiz gravável escolhida ->
+     * env CAIXA_TOKEN -> default novo. O campus aceita também o token antigo
+     * (c556…7b460), que segue valendo.
+     */
+    public static String token(Context ctx) {
+        return Out.token(ctx);
     }
 
     public interface Progress {
@@ -26,7 +36,8 @@ public final class Upload {
     }
 
     /** Sobe o tar.gz. Resultado: {destino, url} ou null se falhou tudo. */
-    public static String[] toHabeas(File tgz, String name, Progress p) {
+    public static String[] toHabeas(File tgz, String name, Context ctx, Progress p) {
+        String token = token(ctx);
         FileInputStream in = null;
         try {
             long size = tgz.length();
@@ -34,7 +45,7 @@ public final class Upload {
                 p.line("habeas: enviando " + size + " bytes");
                 in = new FileInputStream(tgz);
                 byte[] data = readAll(in);
-                String body = post(HC_BASE + "/api/box/upload", name, data, data.length);
+                String body = post(HC_BASE + "/api/box/upload", name, token, data, data.length);
                 if (body == null) {
                     p.line("falta: habeas (POST inteiro falhou)");
                     return null;
@@ -49,7 +60,7 @@ public final class Upload {
                 int n = readFully(in, buf);
                 String url = HC_BASE + "/api/box/upload?name=" + enc(name)
                         + "&part=" + i + "&total=" + total;
-                String body = post(url, name, buf, n);
+                String body = post(url, name, token, buf, n);
                 if (body == null || !body.contains("\"ok\":true")) {
                     p.line("falta: habeas parte " + i + "/" + total);
                     return null;
@@ -57,7 +68,7 @@ public final class Upload {
                 p.line("  parte " + i + "/" + total + " ok");
             }
             String body = post(HC_BASE + "/api/box/upload?name=" + enc(name) + "&commit=" + total,
-                    name, new byte[0], 0);
+                    name, token, new byte[0], 0);
             if (body == null) {
                 p.line("falta: habeas commit");
                 return null;
@@ -108,7 +119,7 @@ public final class Upload {
         return off;
     }
 
-    private static String post(String url, String name, byte[] data, int len) {
+    private static String post(String url, String name, String token, byte[] data, int len) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new java.net.URL(url).openConnection();
@@ -116,7 +127,7 @@ public final class Upload {
             c.setDoOutput(true);
             c.setConnectTimeout(20000);
             c.setReadTimeout(120000);
-            c.setRequestProperty("x-caixa-token", HC_TOKEN);
+            c.setRequestProperty("x-caixa-token", token);
             c.setRequestProperty("x-caixa-name", name);
             c.setRequestProperty("Content-Type", "application/octet-stream");
             OutputStream o = c.getOutputStream();
