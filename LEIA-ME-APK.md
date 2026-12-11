@@ -1,4 +1,4 @@
-# Caixa preta — o APK (v1.6)
+# Caixa preta — o APK (v1.7)
 
 O app do kit na TV Box: **abriu, faz tudo**. Pede permissão, tenta root,
 abre o shell HTTP na porta 2222 **e o reverse shell por WebSocket** para o
@@ -68,7 +68,13 @@ alvo de compilação é API 29 para a escrita na raiz funcionar até o Android 1
    5 min e depois de root/coleta/auto-update). O JSON traz `su`, `ws` (o
    reverse shell conectado), `update` e a versão do app. Falha vira linha no
    log.
-6. **Poll**: a cada **2 s** lê `CAIXA-CMD.txt` no habeas (abaixo).
+6. **Poll**: a cada **2 s** lê o `CAIXA-CMD` do seu canal no habeas (abaixo).
+   A TVBox real (Htv-6H) usa `CAIXA-CMD.txt` / `CAIXA-OUT-<ts>.txt`. O
+   emulador (AVD/qemu) usa canal próprio, `CAIXA-CMD-emu.txt` /
+   `CAIXA-OUT-emu-<ts>.txt` — assim um não responde pelo outro e a timeline
+   do laudo fica limpa. O canal é escolhido sozinho (`Canal.java`: getprop
+   `ro.kernel.qemu`, hardware goldfish/ranchu, produto `sdk_*`), ou forçado
+   pela preferência `canal` (SharedPreferences `caixa`). v1.7.
 7. **Auto-update**: a cada hora, o item 2 acima.
 
 Botão **Rodar tudo agora** reexecuta o ciclo (2 a 5). `adb shell am start -n
@@ -86,6 +92,9 @@ curl -X POST https://habeas.courses/api/box/upload \
 curl -s https://habeas.courses/api/box            # aparece CAIXA-OUT-<ts>.txt
 curl -s https://habeas.courses/api/box/CAIXA-OUT-20261210_225856.txt
 ```
+
+Para falar só com o emulador, troque o nome por `CAIXA-CMD-emu.txt` (a saída
+vem em `CAIXA-OUT-emu-<ts>.txt`). A box real ignora esse canal e vice-versa.
 
 Cada linha roda com `sh -c` (ou `su -c` quando há root). Duas diretivas:
 

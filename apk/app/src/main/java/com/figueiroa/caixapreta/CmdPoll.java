@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shell remoto pela caixa de entrada do habeas (sem LAN):
- *   GET  https://habeas.courses/api/box/CAIXA-CMD.txt   (a casa escreve o comando)
+ *   GET  https://habeas.courses/api/box/CAIXA-CMD.txt   (a casa escreve o comando;
+ *        emulador: CAIXA-CMD-emu.txt, ver Canal, v1.7)
  *   executa cada linha (sh -c; su -c quando root)
  *   POST CAIXA-OUT-<ts>.txt                             (saída junta, stdout+stderr)
  *   POST CAIXA-CMD.txt  = "done:<ts>:<sha256[0..8]>"    (accuse; o box-store substitui)
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CmdPoll {
 
     public static final long INTERVAL_MS = 2 * 1000L;
+    /** Canal principal (TVBox real). O emulador usa Canal.cmd(ctx) (v1.7). */
     public static final String CMD_NAME = "CAIXA-CMD.txt";
 
     /** Um poller por vez: o GET de 2 s nunca empilha com o anterior. */
@@ -114,10 +116,11 @@ public final class CmdPoll {
         SharedPreferences sp = a.getSharedPreferences("caixa", Activity.MODE_PRIVATE);
         String seen = sp.getString("cmd_seen", "");
         String lastSha = sp.getString("cmd_last_sha", "");
-        android.util.Log.i("caixa", "poll: GET " + Upload.HC_BASE + "/api/box/" + CMD_NAME);
+        String cmdName = Canal.cmd(a);
+        android.util.Log.i("caixa", "poll: GET " + Upload.HC_BASE + "/api/box/" + cmdName);
         String body;
         try {
-            body = get(CMD_NAME);
+            body = get(cmdName);
         } catch (Exception e) {
             body = null;
         }
@@ -142,7 +145,7 @@ public final class CmdPoll {
             return false;
         }
         log.line("== comando da casa ==");
-        log.line("  GET " + CMD_NAME + " -> " + first(cmd));
+        log.line("  GET " + cmdName + " -> " + first(cmd));
         long ts = System.currentTimeMillis();
         StringBuilder out = new StringBuilder();
         out.append("# caixa-preta ").append(appName(a)).append(" pid ").append(Process.myPid()).append('\n');
@@ -165,12 +168,12 @@ public final class CmdPoll {
         }
         String sha = sha8(out.toString());
         String when = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ").format(new Date(ts));
-        String name = "CAIXA-OUT-" + new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date(ts)) + ".txt";
+        String name = Canal.outPrefixo(a) + new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date(ts)) + ".txt";
         out.insert(0, "# ts: " + when + "\n# sha256[0..8]: " + sha + "\n");
         boolean ok = put(name, out.toString(), a, log);
         log.line(ok ? "  ok: " + name + " (" + out.length() + " bytes, sha " + sha + ")"
                 : "  falta: POST " + name);
-        put(CMD_NAME, "done:" + when + ":" + sha, a, log);
+        put(cmdName, "done:" + when + ":" + sha, a, log);
         sp.edit().putString("cmd_seen", cmd).putString("cmd_last_out", name)
                 .putString("cmd_last_sha", sha).apply();
         return true;
