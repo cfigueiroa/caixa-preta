@@ -14,13 +14,11 @@ KIT="$SELF/app/src/main/assets/kit"
 
 mkdir -p "$KIT"
 cp "$ROOT/coleta.sh" "$ROOT/auto.sh" "$ROOT/root.sh" "$ROOT/ssl-hook.js" "$KIT/"
-# dirty cow: root/dirtyc0w-aarch64 (e root/dirtyc0w, se existir) — o root.sh
-# baixa do repo se faltar; no app vem embutido (assets)
-if [ -f "$ROOT/root/dirtyc0w-aarch64" ]; then
-  cp "$ROOT/root/dirtyc0w-aarch64" "$KIT/dirtyc0w-aarch64"
-  cp "$ROOT/root/dirtyc0w-aarch64" "$KIT/dirtyc0w"
-fi
-[ -x "$ROOT/dirtyc0w" ] && cp "$ROOT/dirtyc0w" "$KIT/dirtyc0w"
+# dirty cow: root/dirtyc0w-aarch64 (repo) ou dirtyc0w-aarch64 (espelho plano)
+# — o root.sh baixa do repo se faltar; no app vem embutido (assets)
+for dc in "$ROOT/root/dirtyc0w-aarch64" "$ROOT/dirtyc0w-aarch64" "$ROOT/dirtyc0w"; do
+  [ -f "$dc" ] && { cp "$dc" "$KIT/dirtyc0w-aarch64"; cp "$dc" "$KIT/dirtyc0w"; break; }
+done
 cp "$ROOT/VERSION" "$KIT/VERSION"
 echo "ok: assets/kit gerado de $ROOT"
 
