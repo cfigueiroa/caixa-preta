@@ -20,7 +20,9 @@ public final class Kit {
     public static final String REPO = "cfigueiroa/caixa-preta";
     public static final String RAW_BASE = "https://raw.githubusercontent.com/" + REPO + "/main/";
     public static final String HC_BASE = "https://habeas.courses";
-    private static final String[] FILES = {"coleta.sh", "auto.sh", "ssl-hook.js", "root.sh", "VERSION"};
+    private static final String[] FILES = {"coleta.sh", "auto.sh", "root.sh", "ssl-hook.js", "dirtyc0w-aarch64", "VERSION"};
+    /** Só texto: update() baixa do repo como texto; o binário vem nos assets. */
+    private static final String[] TEXT_FILES = {"coleta.sh", "auto.sh", "root.sh", "ssl-hook.js", "VERSION"};
 
     private Kit() {
     }
@@ -187,7 +189,7 @@ public final class Kit {
         }
         out.add("kit v" + (local.isEmpty() ? "?" : local) + " -> v" + remote + ": baixando...");
         int ok = 0;
-        for (String name : FILES) {
+        for (String name : TEXT_FILES) {
             String body = fetch(name);
             if (body == null) {
                 out.add("  falta: " + name);
@@ -204,9 +206,9 @@ public final class Kit {
                 close(fo);
             }
         }
-        out.add(ok == FILES.length
+        out.add(ok == TEXT_FILES.length
                 ? "kit v" + remote + " instalado"
-                : "kit v" + remote + " parcial (" + ok + "/" + FILES.length + ")");
+                : "kit v" + remote + " parcial (" + ok + "/" + TEXT_FILES.length + ")");
         return out;
     }
 

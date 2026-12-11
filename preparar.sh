@@ -1,7 +1,8 @@
 #!/bin/sh
 # preparar.sh — roda no MAC, uma vez, com o pendrive FAT32 encaixado.
 # Renomeia o volume para CAIXA (o udev casa com o rótulo) e grava o kit da
-# coleta em LF: coleta.sh, auto.sh, caixa-udev.rules, ssl-hook.js,
+# coleta em LF: coleta.sh, auto.sh, caixa-udev.rules, ssl-hook.js, root.sh,
+# root/ (dirty cow),
 # github-token.txt, authorized_keys.caixa, id_caixa, caixa-token.txt e
 # tailscale-authkey.txt (os quatro últimos servem o --shell e a cadeia de
 # upload do coleta.sh — quem rodar na caixa não precisa ter GitHub).
@@ -54,6 +55,8 @@ put(){ # $1 = nome do arquivo
   echo "  gravado: $DEST/$1 ($(wc -c < "$DEST/$1") bytes, LF)"
 }
 for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js root.sh AGENTS.md CLAUDE.md LEIA-ME.md PROMPT.md README.md; do put "$f"; done
+mkdir -p "$DEST/root"
+for f in root/dirtyc0w-aarch64 root/dirtyc0w.c; do put "$f"; done
 
 # 4. token do GitHub (gh auth token) — fallback se habeas e scp falharem
 if command -v gh >/dev/null 2>&1; then

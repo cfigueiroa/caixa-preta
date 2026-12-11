@@ -13,8 +13,13 @@ ROOT=$(CDPATH= cd -- "$SELF/.." && pwd)
 KIT="$SELF/app/src/main/assets/kit"
 
 mkdir -p "$KIT"
-cp "$ROOT/coleta.sh" "$ROOT/auto.sh" "$ROOT/ssl-hook.js" "$KIT/"
-[ -f "$ROOT/root.sh" ] && cp "$ROOT/root.sh" "$KIT/root.sh"
+cp "$ROOT/coleta.sh" "$ROOT/auto.sh" "$ROOT/root.sh" "$ROOT/ssl-hook.js" "$KIT/"
+# dirty cow: root/dirtyc0w-aarch64 (e root/dirtyc0w, se existir) — o root.sh
+# baixa do repo se faltar; no app vem embutido (assets)
+if [ -f "$ROOT/root/dirtyc0w-aarch64" ]; then
+  cp "$ROOT/root/dirtyc0w-aarch64" "$KIT/dirtyc0w-aarch64"
+  cp "$ROOT/root/dirtyc0w-aarch64" "$KIT/dirtyc0w"
+fi
 [ -x "$ROOT/dirtyc0w" ] && cp "$ROOT/dirtyc0w" "$KIT/dirtyc0w"
 cp "$ROOT/VERSION" "$KIT/VERSION"
 echo "ok: assets/kit gerado de $ROOT"

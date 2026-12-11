@@ -24,8 +24,8 @@ android {
         // A caixa real é Amlogic Htv-6H com Android 7.1.2 (SDK 25), sem root.
         minSdk = 21
         targetSdk = 29
-        versionCode = 4
-        versionName = "1.4"
+        versionCode = 5
+        versionName = "1.5"
     }
 
     signingConfigs {

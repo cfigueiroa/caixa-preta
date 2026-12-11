@@ -32,7 +32,11 @@ compilação é API 29 para a escrita na raiz funcionar até o Android 14).
    (ROOT=1 com o `su` que funcionou; ROOT=0 com os caminhos tentados). Com
    root, dá `pm grant` de DUMP / WRITE_SECURE_SETTINGS / SET_ACTIVITY_WATCHER
    para o próprio app e para o app da caixa — `dumpsys`, `settings` e
-   `monkey` param de dar "Permission Denial".
+   `monkey` param de dar "Permission Denial". As 8 sondas (inventário, su
+   parado/daemonsu, permissões, adb de rede 5555, user namespace, dirty cow
+   com `root/dirtyc0w-aarch64`, Termux e recuperação), cada uma com
+   `ok:`/`falta:`, e o próximo passo ficam no `root.txt`; `coleta.sh --root`
+   roda o mesmo e grava na coleta.
 3. **Shell :2222**: sobe o servidor HTTP e grava `CAIXA-SHELL.txt` (e
    `CAIXA-STATUS.json`) em `/storage/emulated/0/` e na pasta do app como
    reserva, com data, `ip:porta`, PID e o status.
@@ -101,7 +105,7 @@ mostra todas as fases (permissões → root → shell → coleta → envio → p
 No repo (JDK 17+):
 
 ```sh
-sh apk/build.sh   # gera assets/kit da raiz (inclui root.sh), gradlew assembleRelease, apk/dist/caixa-preta.apk
+sh apk/build.sh   # gera assets/kit da raiz (inclui root.sh e dirtyc0w-aarch64), gradlew assembleRelease, apk/dist/caixa-preta.apk
 ```
 
 Assina com `apk/keystore.jks` (alias `caixa`, senha em `apk/keystore.properties`).

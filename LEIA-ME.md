@@ -19,7 +19,8 @@ sh preparar.sh /caminho/do/pendrive
 ```
 
 O que faz: renomeia o volume para `CAIXA` (o modo automático casa com o rótulo),
-grava `coleta.sh`, `auto.sh`, `caixa-udev.rules`, `ssl-hook.js`, `AGENTS.md`,
+grava `coleta.sh`, `auto.sh`, `caixa-udev.rules`, `ssl-hook.js`, `root.sh`,
+`root/` (dirty cow), `AGENTS.md`,
 `CLAUDE.md`, `LEIA-ME.md`, `PROMPT.md`, `README.md`,
 `github-token.txt` (`gh auth token`; só usado se o resto falhar),
 `authorized_keys.caixa` (chave pública desta casa, para o `--shell` deixar
@@ -73,7 +74,50 @@ apague o `CAIXA-PRONTO.txt` e replugue.
   (abre o app 20 s antes), `--frida` (também grava o que o app fala na rede:
   `portal-ssl.txt`, via `ssl-hook.js`), `--heap` (informações de memória;
   administrador para smaps), `--shell` (acesso remoto pra casa entrar),
-  `/caminho` do pendrive. O que faltar vira linha `falta:` no `00-log.txt`.
+  `--root` (também roda a sonda de root — seção 4b), `/caminho` do pendrive.
+  O que faltar vira linha `falta:` no `00-log.txt`.
+
+## 4b. Virar root na caixa (`root.sh`)
+
+`root.sh` (ao lado do `coleta.sh`; no repo também em `root/`) tenta virar root
+e assumir o controle da caixa. Roda sondagens na ordem, cada uma com `ok:`/
+`falta:` e a saída capturada:
+
+1. **Inventário**: `/proc/version`, props de su/root/adb, `su`/`daemonsu`/
+   `busybox`/`toybox` em `/system`, mounts, `max_user_namespaces`,
+   `/proc/mounts`, recovery, boot reason.
+2. **su parado**: `daemonsu --daemon`, `su -v`, `su -c id`, `su 0 id`, `su id`,
+   `setsu`, `magisk -v`/`--daemon`. Qualquer `uid=0` é ROOT.
+3. **Permissões do próprio app**: `pm grant` de DUMP,
+   WRITE_SECURE_SETTINGS, SET_ACTIVITY_WATCHER, PACKAGE_USAGE_STATS;
+   `dumpsys package`; `adb_enabled`.
+4. **adb de rede**: `adb_enabled 1`, `setprop ctl.start adbd`,
+   `service.adb.tcp.port`, 5555 escutando; registra "da LAN:
+   `adb connect IP:5555`".
+5. **User namespace**: `unshare -Ur id`; `unshare -U -m` remountando `/system`
+   e criando `/system/xbin/su` com 4755.
+6. **Dirty cow** (CVE-2016-5195): `root/dirtyc0w-aarch64` (estático, zig/musl)
+   gravando um arquivo de teste; se `/system` for ro, tenta gravar
+   `/system/xbin/su`.
+7. **Termux**: `pm path`, abre o app; registra `pkg install openssh → sshd
+   :8022` e `pkg install tsu`.
+8. **Recuperação/flash**: init.rc com su, `ro.bootmode`, `/recovery`,
+   `reboot recovery`, `aml_update`/`aml_upgrade`.
+
+No fim do `root.txt`: `ROOT=1|0`, `sonda-root:` (qual sonda funcionou) e o
+próximo passo.
+
+- **Quando roda**: o `coleta.sh` chama o `root.sh` ao lado dele após a seção 3
+  e grava `CAIXA_<data>/root.txt`. O app "Coletar e enviar" faz o mesmo: o kit
+  v1.5 embute `root.sh` e o binário do dirty cow; nas versões anteriores o
+  `coleta.sh` baixa o `root.sh` do repo se houver rede.
+- **Forçar**: `sh coleta.sh --root` (mesmo sem `root.sh` ao lado: baixa do repo).
+- **Sozinho**: `sh root.sh` (stdout + `root.txt` no 1º dir gravável) ou
+  `sh root.sh > root.txt 2>&1`; com `$1`, grava o `root.txt` também nesse dir
+  (é o que o app faz: passa o dir dele).
+- O `00-log.txt` da coleta ganha as linhas `ROOT=`/`sonda-root:`.
+- Binários: `root/dirtyc0w-aarch64` e `root/dirtyc0w-armeabi-v7a` (estáticos,
+  zig 0.15.2/musl, ~30 KB); fonte em `root/dirtyc0w.c`.
 
 ## 5. Subir o resultado (sem precisar de GitHub)
 

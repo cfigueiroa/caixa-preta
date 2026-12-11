@@ -9,6 +9,7 @@
 #   sh coleta.sh --heap            # também grava informações de memória (administrador para smaps)
 #   sh coleta.sh --app             # abre o app antes (monkey + 20 s) e coleta com ele vivo
 #   sh coleta.sh --shell           # abre acesso remoto na caixa (ssh; tailscale/cloudflared se houver)
+#   sh coleta.sh --root            # força a sonda de root (roda root.sh ao lado; grava root.txt)
 #   sh coleta.sh --no-push         # não sobe em lugar nenhum (fica só no pendrive)
 #   sh coleta.sh --token=ghp_xxx   # token do GitHub direto
 #   sh coleta.sh --url=https://x   # base do habeas (default https://habeas.courses)
@@ -19,6 +20,8 @@
 # funcionar: (1) habeas.courses, (2) GitHub (github.com/cfigueiroa/caixa-preta),
 # (3) scp para CAIXA_SCP, (4) fica só no pendrive. Tudo que faltar vira "falta:"
 # no 00-log.txt e no resumo final. Nenhum comando externo aborta a coleta.
+# Se root.sh existir ao lado (ou com --root), a sonda de root roda após a seção 3
+# e grava CAIXA_<data>/root.txt (ok:/falta: por sonda; ROOT=1|0 no fim).
 
 # Alvos do app (edite aqui se o pacote mudar): PKG/PKG2 sao os unicos nomes de pacote no script.
 PKG=com.interactive.brasiliptv
@@ -26,7 +29,7 @@ PKG2=com.swl.classichtvmarket
 REPO=cfigueiroa/caixa-preta
 HC_TOKEN_DEFAULT=c5569914b09edaec54d563d66717b460
 TS=$(date +%Y%m%d_%H%M)
-NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; APP=0; SHELLSETUP=0
+NOPUSH=0; INSTALL=0; FRIDA=0; HEAP=0; APP=0; SHELLSETUP=0; ROOTSETUP=0
 PEND_ARG=""; TOKEN_ARG=""; HC_URL_ARG=""; HCTOKEN_ARG=""; SCP_ARG=""
 [ "${CAIXA_NOPUSH:-}" = 1 ] && NOPUSH=1
 for a in "$@"; do
@@ -37,6 +40,7 @@ for a in "$@"; do
     --heap) HEAP=1 ;;
     --app) APP=1 ;;
     --shell) SHELLSETUP=1 ;;
+    --root) ROOTSETUP=1 ;;
     --token=*) TOKEN_ARG=${a#--token=} ;;
     --url=*) HC_URL_ARG=${a#--url=} ;;
     --hc-token=*) HCTOKEN_ARG=${a#--hc-token=} ;;
@@ -455,6 +459,26 @@ if [ "$ANDROID" != 1 ]; then
   sh_out "ps aux" ps.txt
   if have docker; then sh_out "docker ps -a" docker-ps.txt; else log "  falta: docker (sem docker na caixa)"; fi
   if have adb; then sh_out "adb version" adb.txt; else log "  falta: adb version"; fi
+fi
+
+# ---------- 3b. root (sondagens do root.sh; --root força, baixa do repo se faltar) ----------
+# shellcheck disable=SC1007
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || DIR=$(dirname -- "$0")
+if [ "$ROOTSETUP" = 1 ] || [ -f "$DIR/root.sh" ]; then
+  log "== root (sondagens) =="
+  TMPD=${TMPDIR:-/tmp}
+  RSH=$DIR/root.sh
+  if [ ! -f "$RSH" ] && have curl; then
+    echo ">>> root.sh ausente ao lado do coleta.sh; baixando de $REPO"
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/main/root.sh" -o "$TMPD/root.sh" 2>/dev/null && RSH=$TMPD/root.sh
+  fi
+  if [ -f "$RSH" ]; then
+    sh "$RSH" > "$OUT/root.txt" 2>&1
+    log "  ok: root.txt ($(wc -l < "$OUT/root.txt" 2>/dev/null | tr -d ' ') linhas)"
+    grep -E '^(ROOT=|sonda-root:)' "$OUT/root.txt" 2>/dev/null | while IFS= read -r l; do log "  $l"; done
+  else
+    log "  falta: root.sh (nem ao lado do coleta.sh nem no repo $REPO)"
+  fi
 fi
 
 # ---------- 4. instrumentação (opcional: --frida) ----------
