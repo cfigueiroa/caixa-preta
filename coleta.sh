@@ -523,13 +523,19 @@ mkdir -p "$OUT/apks"
 if [ "$ANDROID" = 1 ]; then
   for p in "$PKG" "$PKG2"; do
     run "pm path $p" | sed 's/^package://' | tr -d '\r' | while IFS= read -r apk; do
-      [ -n "$apk" ] && { cp "$apk" "$OUT/apks/$p.apk" 2>/dev/null || cat "$apk" > "$OUT/apks/$p.apk" 2>/dev/null; log "  ok: $apk -> apks/$p.apk"; }
+      [ -n "$apk" ] || continue
+      # base + splits: o primeiro vira <pkg>.apk, os demais <pkg>-<arquivo>
+      n="$OUT/apks/$p.apk"; [ -e "$n" ] && n="$OUT/apks/$p-$(basename "$apk")"
+      { cp "$apk" "$n" 2>/dev/null || cat "$apk" > "$n" 2>/dev/null; } \
+        && log "  ok: $apk -> apks/$(basename "$n")" || log "  falta: copiar $apk"
     done
   done
 else
   # Só os sítios onde um .apk pode estar, com teto de profundidade e 5 resultados.
-  for d in $(run "find '$PEND' /home /var /data /mnt /opt /usr/lib/android* -xdev -maxdepth 8 -name '*.apk' 2>/dev/null" | grep -i -e brasil -e interactive -e classichtv -e swl | head -5); do
-    cp "$d" "$OUT/apks/" 2>/dev/null && log "  ok: $d" || log "  falta: copiar $d para apks/"
+  for d in $(run "find '$PEND' /home /var /data /mnt /opt /usr/lib/android* -xdev -maxdepth 8 -name '*.apk' 2>/dev/null" | grep -i -e brasil -e interactive -e classichtv -e swl | head -12); do
+    # guarda a pasta-mae no nome: base.apk do market nao pode apagar o base.apk do app
+    n="$OUT/apks/$(printf '%s' "$d" | awk -F/ '{print $(NF-1)"_"$NF}')"
+    cp "$d" "$n" 2>/dev/null && log "  ok: $d -> apks/$(basename "$n")" || log "  falta: copiar $d para apks/"
   done
   [ -n "$(ls -A "$OUT/apks" 2>/dev/null)" ] || log "  falta: nenhum .apk do app encontrado"
 fi
