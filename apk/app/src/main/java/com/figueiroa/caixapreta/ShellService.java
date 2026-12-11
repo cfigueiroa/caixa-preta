@@ -4,12 +4,14 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Environment;
 import android.os.IBinder;
 import android.os.Process;
+import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -25,9 +27,11 @@ import java.util.Date;
 /**
  * Acesso remoto: servidor HTTP na porta 2222, viva junto com o app.
  *   GET /exec?cmd=<urlencoded>  roda sh -c (su -c quando há root) e devolve a saída
- *   GET /status                 JSON com su, IP, modelo, Android, versão do kit
+ *   GET /status                 JSON com su, IP, modelo, Android, versão do kit, permissões
  *   GET /upload-link            nome e link do último envio
- * Ao subir grava /sdcard/CAIXA-SHELL.txt com data, ip:porta e PID.
+ *   GET /beacon                 o JSON do sinal de vida (o que vai para o habeas)
+ * Ao subir grava CAIXA-SHELL.txt em /storage/emulated/0 (e na pasta do app como
+ * reserva) com data, ip:porta e PID; o /status é salvo em CAIXA-STATUS.json junto.
  */
 public class ShellService extends Service {
 
@@ -92,18 +96,21 @@ public class ShellService extends Service {
 
     private void serve() {
         running = true;
+        Log.i("caixa", "shell: subindo na porta " + PORT);
         ServerSocket server = null;
         try {
             server = new ServerSocket(PORT);
             ss = server;
             writeShellFile();
+            Log.i("caixa", "shell: CAIXA-SHELL.txt gravado em " + shellFilePath(this));
             while (!stop) {
                 Socket s = server.accept();
                 handle(s);
             }
         } catch (Exception e) {
-            // porta ocupada ou serviço encerrado
+            Log.e("caixa", "shell: falhou", e);
         } finally {
+            Log.i("caixa", "shell: thread terminou");
             running = false;
             try {
                 if (server != null) {
@@ -149,11 +156,15 @@ public class ShellService extends Service {
             } else if (path.equals("/upload-link")) {
                 type = "application/json; charset=utf-8";
                 body = uploadLinkJson();
+            } else if (path.equals("/beacon")) {
+                type = "application/json; charset=utf-8";
+                body = Beacon.json(this);
             } else {
                 body = "caixa-preta shell (porta " + PORT + ")\n"
                         + "GET /exec?cmd=<cmd>\n"
                         + "GET /status\n"
-                        + "GET /upload-link\n";
+                        + "GET /upload-link\n"
+                        + "GET /beacon\n";
             }
             byte[] bb = body == null ? new byte[0] : body.getBytes("UTF-8");
             String head = "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nContent-Length: "
@@ -174,8 +185,13 @@ public class ShellService extends Service {
     }
 
     private String statusJson() {
-        SharedPreferences sp = getSharedPreferences("caixa", MODE_PRIVATE);
-        String kit = Kit.version(Kit.dir(this));
+        return statusJson(this);
+    }
+
+    /** O mesmo JSON do /status, para qualquer código (o Beacon reaproveita os campos). */
+    static String statusJson(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences("caixa", MODE_PRIVATE);
+        String kit = Kit.version(Kit.dir(ctx));
         String last = sp.getString("ultima_coleta", "");
         String upName = sp.getString("upload_nome", "");
         String upUrl = sp.getString("upload_url", "");
@@ -198,8 +214,10 @@ public class ShellService extends Service {
         sb.append("\"destino\":\"").append(esc(upDest)).append("\"");
         sb.append("},");
         sb.append("\"shell\":\"").append(esc(ip)).append(':').append(PORT).append("\",");
-        sb.append("\"shell_file\":\"").append(esc(shellFilePath())).append("\",");
-        sb.append("\"pid\":").append(Process.myPid());
+        sb.append("\"shell_file\":\"").append(esc(shellFilePath(ctx))).append("\",");
+        sb.append("\"pid\":").append(Process.myPid()).append(',');
+        sb.append("\"permissoes\":\"").append(esc(Beacon.permEstado(ctx))).append("\",");
+        sb.append("\"coleta_rods\":").append(Beacon.flag(sp, "coleta_rods"));
         sb.append('}');
         return sb.toString();
     }
@@ -227,34 +245,83 @@ public class ShellService extends Service {
         return "";
     }
 
-    /** /sdcard/CAIXA-SHELL.txt se der; senão no dir do app. */
-    private String shellFilePath() {
-        File sd = new File(Environment.getExternalStorageDirectory(), "CAIXA-SHELL.txt");
-        try {
-            sd.getParentFile().mkdirs();
-            FileOutputStream t = new FileOutputStream(sd);
-            t.write("probe".getBytes("UTF-8"));
-            t.close();
-            return sd.getAbsolutePath();
-        } catch (Exception e) {
-            return new File(getFilesDir(), "CAIXA-SHELL.txt").getAbsolutePath();
+    /**
+     * CAIXA-SHELL.txt sempre: /storage/emulated/0 primeiro; se a pasta não der
+     * escrever (API 30+ sem permissão), a pasta do app (reserva). Só escolhe o
+     * caminho — quem escreve é writeShellFile(), para não sobrescrever o
+     * arquivo com o "probe" a cada chamada.
+     */
+    public static String shellFilePath(Context ctx) {
+        String cached = shellFile;
+        if (cached != null) {
+            return cached;
         }
+        File[] alvos = new File[]{
+                new File("/storage/emulated/0"),
+                Environment.getExternalStorageDirectory(),
+                ctx.getFilesDir()};
+        File ok = alvos[alvos.length - 1];
+        for (File d : alvos) {
+            if (d.isDirectory() && d.canWrite()) {
+                ok = d;
+                break;
+            }
+        }
+        shellFile = new File(ok, "CAIXA-SHELL.txt").getAbsolutePath();
+        return shellFile;
     }
 
+    private static volatile String shellFile;
+
+    /** Grava CAIXA-SHELL.txt e CAIXA-STATUS.json na raiz e na pasta do app. */
     private void writeShellFile() {
+        Log.i("caixa", "shell: writeShellFile");
         String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
         String txt = "Caixa preta — shell HTTP\n"
                 + "data: " + when + "\n"
                 + "endereco: " + Shell.ip() + ":" + PORT + "\n"
-                + "pid: " + Process.myPid() + "\n";
+                + "pid: " + Process.myPid() + "\n"
+                + "kit: v" + Kit.version(Kit.dir(this)) + "\n"
+                + "permissoes: " + Beacon.permEstado(this) + "\n"
+                + "status: " + Beacon.json(this) + "\n";
+        // Raiz primeiro; se a escrita não pegar (FUSE demora a propagar), reserva.
+        File raizTxt = new File("/storage/emulated/0/CAIXA-SHELL.txt");
+        File reservaTxt = new File(getFilesDir(), "CAIXA-SHELL.txt");
+        put(raizTxt, txt);
+        if (!completo(raizTxt, txt.length())) {
+            put(reservaTxt, txt);
+        }
+        File raizJson = new File("/storage/emulated/0/CAIXA-STATUS.json");
+        String json = statusJson();
+        put(raizJson, json);
+        if (!completo(raizJson, json.length())) {
+            put(new File(getFilesDir(), "CAIXA-STATUS.json"), json);
+        }
+        Log.i("caixa", "shell: writeShellFile fim: raiz=" + raizTxt.length()
+                + " reserva=" + reservaTxt.length());
+    }
+
+    /** O arquivo tem o tamanho esperado? */
+    private static boolean completo(File f, int len) {
+        return f.isFile() && f.length() >= len;
+    }
+
+    private static void put(File f, String txt) {
+        put(f.getAbsolutePath(), txt);
+    }
+
+    private static void put(String caminho, String txt) {
+        File f = new File(caminho);
         try {
-            File f = new File(shellFilePath());
             f.getParentFile().mkdirs();
             FileOutputStream o = new FileOutputStream(f);
             o.write(txt.getBytes("UTF-8"));
+            o.flush();
+            o.getFD().sync();
             o.close();
+            Log.i("caixa", "put: " + caminho + " " + txt.length() + " -> " + f.length());
         } catch (Exception e) {
-            // sem arquivo, sem drama
+            Log.e("caixa", "put: falhou " + caminho + " (" + e + ") len=" + txt.length());
         }
     }
 

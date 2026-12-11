@@ -4,11 +4,14 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -18,6 +21,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -29,13 +33,18 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Tela do kit: Coletar e enviar, Atualizar kit, Terminal e status.
- * O servidor HTTP (porta 2222) mora no ShellService e sobe junto.
+ * Tela do kit: Coletar e enviar, Atualizar kit, Copiar status, Terminal e status.
+ * O servidor HTTP (porta 2222) mora no ShellService e sobe junto. Na abertura
+ * pede as permissões de armazenamento e manda o sinal de vida (Beacon) ao
+ * habeas a cada 5 min, para a casa ver a caixa mesmo fora da LAN dela.
  */
 public class MainActivity extends Activity {
 
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final int REQ_STORAGE = 10;
+    private static final int REQ_ALL_FILES = 11;
+    private static final long AUTOUPDATE_MS = 60 * 60 * 1000L;
 
     private TextView statusView;
     private TextView logView;
@@ -43,8 +52,61 @@ public class MainActivity extends Activity {
     private EditText cmdEdit;
     private Button btnColeta;
     private Button btnUpdate;
+    private Button btnCopy;
+    private Button btnPerm;
+    private Button btnApp;
+    private Button btnTudo;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable beaconTask = new Runnable() {
+        @Override
+        public void run() {
+            new Thread(() -> {
+                try {
+                    sendBeacon();
+                } catch (Exception e) {
+                    Log.e("caixa", "beacon falhou", e);
+                }
+            }, "caixa-beacon").start();
+        }
+    };
+    /** Shell remoto pela caixa de entrada: GET CAIXA-CMD.txt a cada 30 s. */
+    private final Runnable pollTask = new Runnable() {
+        @Override
+        public void run() {
+            new Thread(() -> {
+                try {
+                    if (CmdPoll.poll(MainActivity.this, MainActivity.this::log)) {
+                        sendBeacon();
+                    }
+                } catch (Exception e) {
+                    log("poll: " + e);
+                    Log.e("caixa", "poll falhou", e);
+                } finally {
+                    ui.postDelayed(this, CmdPoll.INTERVAL_MS);
+                }
+            }).start();
+        }
+    };
+    /** Auto-update do app a cada hora: versionCode do APK no habeas > instalado? */
+    private final Runnable autoUpdateTask = new Runnable() {
+        @Override
+        public void run() {
+            new Thread(() -> {
+                try {
+                    boolean mudou = AppUpdate.check(MainActivity.this, l -> log(l));
+                    if (mudou) {
+                        sendBeacon();
+                    }
+                } catch (Exception e) {
+                    log("auto-update: " + e);
+                    Log.e("caixa", "auto-update falhou", e);
+                } finally {
+                    ui.postDelayed(this, AUTOUPDATE_MS);
+                }
+            }).start();
+        }
+    };
     private final List<String> hist = new ArrayList<>();
     private int histIdx = -1;
     private volatile boolean busy = false;
@@ -54,13 +116,60 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         buildUi();
         Kit.ensure(this);
+        pedirPermissoes();
         startShell();
         checkKit(false);
+        SharedPreferences sp = getSharedPreferences("caixa", MODE_PRIVATE);
+        if (!sp.getBoolean("aberto_antes", false)) {
+            sp.edit().putBoolean("aberto_antes", true).apply();
+            Log.i("caixa", "ciclo: primeira abertura, agendado em 6 s");
+            ui.postDelayed(() -> ciclo("primeira abertura"), 6000);
+        } else if (getIntent() != null && getIntent().getBooleanExtra("tudo", false)) {
+            ui.postDelayed(() -> ciclo("intent --ez tudo true"), 1500);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("tudo", false)) {
+            ui.postDelayed(() -> ciclo("intent --ez tudo true"), 1500);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        refreshStatus();
+        ui.removeCallbacks(beaconTask);
+        ui.postDelayed(beaconTask, 2000);
+        ui.removeCallbacks(pollTask);
+        ui.postDelayed(pollTask, 5000);
+        ui.removeCallbacks(autoUpdateTask);
+        ui.postDelayed(autoUpdateTask, AUTOUPDATE_MS);
+    }
+
+    // As tarefas (beacon 5 min, poll 30 s, auto-update 1 h) seguem rodando com
+    // o app em segundo plano: a caixa trabalha mesmo com a tela de permissão na frente.
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        boolean ok = true;
+        for (int r : results) {
+            ok &= r == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        log("permissoes: " + Beacon.permEstado(this));
+        if (ok && Beacon.raizVisivel()) {
+            log("permissao ok: raiz /storage/emulated/0 visivel — toque em Coletar e enviar");
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            log("falta: acesso a todos os arquivos — toque em \"Todos os arquivos\" e ligue");
+        } else {
+            Toast.makeText(this, "Permissão negada: toque em \"Todos os arquivos\" (ou nas Configurações)",
+                    Toast.LENGTH_LONG).show();
+            log("falta: permissão de armazenamento negada (Configurações > App > Permissões)");
+        }
         refreshStatus();
     }
 
@@ -83,9 +192,40 @@ public class MainActivity extends Activity {
         root.addView(btnColeta, lp(MATCH, WRAP));
         root.addView(space(6));
 
+        // Atualizar kit | Copiar status
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
         btnUpdate = button("Atualizar kit");
         btnUpdate.setOnClickListener(v -> checkKit(true));
-        root.addView(btnUpdate, lp(MATCH, WRAP));
+        row.addView(btnUpdate, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        btnCopy = button("Copiar status");
+        btnCopy.setOnClickListener(v -> {
+            String s = Beacon.copy(this);
+            log("== status copiado ==");
+            log(s);
+            Toast.makeText(this, "Status copiado (" + s.length() + " bytes)", Toast.LENGTH_SHORT).show();
+        });
+        row.addView(btnCopy, new LinearLayout.LayoutParams(WRAP, WRAP));
+        root.addView(row, lp(MATCH, WRAP));
+        root.addView(space(6));
+
+        // Atualizar app | Rodar tudo agora
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        btnApp = button("Atualizar app");
+        btnApp.setOnClickListener(v -> checkApp());
+        row2.addView(btnApp, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        btnTudo = button("Rodar tudo agora");
+        btnTudo.setOnClickListener(v -> ciclo("manual"));
+        row2.addView(btnTudo, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        root.addView(row2, lp(MATCH, WRAP));
+        root.addView(space(6));
+
+        // Todos os arquivos (API 30+): aparece só quando faltar
+        btnPerm = button("Todos os arquivos");
+        btnPerm.setOnClickListener(v -> pedirPermissoes());
+        btnPerm.setVisibility(View.GONE);
+        root.addView(btnPerm, lp(MATCH, WRAP));
         root.addView(space(10));
 
         termView = new TextView(this);
@@ -171,6 +311,7 @@ public class MainActivity extends Activity {
     }
 
     private void log(final String s) {
+        Log.i("caixa", s);
         ui.post(() -> {
             if (logView.length() > 200_000) {
                 logView.setText("");
@@ -218,11 +359,13 @@ public class MainActivity extends Activity {
             String iface = ShellService.mainIface();
             String su = Shell.isRoot() ? "sim" : (Shell.suExists() ? "binario, sem root" : "nao");
             StringBuilder sb = new StringBuilder();
-            sb.append("su: ").append(su);
-            sb.append(" | IP: ").append(ip);
+            sb.append("shell: http://").append(ip).append(":").append(ShellService.PORT);
             if (!iface.isEmpty()) {
                 sb.append(" (").append(iface).append(")");
             }
+            sb.append(" | CAIXA-SHELL.txt");
+            sb.append("\nsu: ").append(su);
+            sb.append(" | IP: ").append(ip);
             sb.append("\n").append(Build.MANUFACTURER).append(" ").append(Build.MODEL);
             sb.append(" | Android ").append(Build.VERSION.RELEASE)
                     .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")");
@@ -231,11 +374,96 @@ public class MainActivity extends Activity {
             if (!upUrl.isEmpty()) {
                 sb.append("\nultimo envio: ").append(upUrl);
             }
-            sb.append("\nshell: http://").append(ip).append(":").append(ShellService.PORT)
-                    .append(" | CAIXA-SHELL.txt");
+            sb.append("\npermissoes: ").append(Beacon.permEstado(this));
             final String s = sb.toString();
-            ui.post(() -> statusView.setText(s));
+            final boolean faltaPerm = Build.VERSION.SDK_INT >= 30 && !Beacon.allFiles(this);
+            ui.post(() -> {
+                statusView.setText(s);
+                btnPerm.setVisibility(faltaPerm ? View.VISIBLE : View.GONE);
+            });
         }).start();
+    }
+
+    // ---------- permissões ----------
+
+    /**
+     * API ≤28: pede READ/WRITE_EXTERNAL_STORAGE em tempo de execução (no
+     * Android 6-8 é o que abre o /sdcard; no 9 já vem na instalação).
+     * API ≥30: scoped storage — pede MANAGE_EXTERNAL_STORAGE pela tela do
+     * sistema (botão "Todos os arquivos"); sem ela a raiz fica vazia.
+     */
+    private void pedirPermissoes() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (Environment.isExternalStorageManager()) {
+                log("permissao: todos os arquivos ok");
+                refreshStatus();
+                return;
+            }
+            if (Beacon.raizVisivel()) {
+                // targetSdk 25 + legacy storage: a raiz já está visível sem
+                // "todos os arquivos"; o botão fica para o caso de precisar.
+                log("permissao: raiz visivel sem todos os arquivos (" + Beacon.permEstado(this) + ")");
+                refreshStatus();
+                return;
+            }
+            log("permissao: API " + Build.VERSION.SDK_INT + " precisa de \"todos os arquivos\" — toque no botao");
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception e2) {
+                    log("falta: tela de todos os arquivos (" + e2 + ")");
+                }
+            }
+            return;
+        }
+        List<String> falta = new ArrayList<>();
+        for (String p : new String[]{"android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.WRITE_EXTERNAL_STORAGE"}) {
+            try {
+                if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    falta.add(p);
+                }
+            } catch (Exception e) {
+                // API <23: concedidas na instalação
+            }
+        }
+        if (falta.isEmpty()) {
+            log("permissao: armazenamento ok (" + Beacon.permEstado(this) + ")");
+            refreshStatus();
+            return;
+        }
+        log("permissoes: pedindo " + falta);
+        try {
+            requestPermissions(falta.toArray(new String[0]), REQ_STORAGE);
+        } catch (Exception e) {
+            log("falta: requestPermissions (" + e + ")");
+        }
+    }
+
+    /** API ≥30 e ainda sem \"todos os arquivos\"? */
+    private boolean precisaTodosArquivos() {
+        return Build.VERSION.SDK_INT >= 30 && !Beacon.allFiles(this);
+    }
+
+    // ---------- sinal de vida (beacon) ----------
+
+    private void sendBeacon() {
+        Log.i("caixa", "beacon: iniciando");
+        String name = Beacon.name(this);
+        boolean ok = Beacon.send(this, l -> log(l));
+        String line = ok
+                ? "beacon: ok " + name + " -> " + Upload.HC_BASE + "/api/box/" + name
+                : "beacon: falta " + name + " (veja GET /beacon na porta " + ShellService.PORT + ")";
+        log(line);
+        getSharedPreferences("caixa", MODE_PRIVATE).edit()
+                .putString("beacon_quando",
+                        new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()))
+                .putString("beacon_ok", ok ? "1" : "0")
+                .apply();
     }
 
     // ---------- atualizar kit ----------
@@ -270,29 +498,131 @@ public class MainActivity extends Activity {
         ui.post(() -> {
             btnColeta.setEnabled(!on);
             btnUpdate.setEnabled(!on);
+            btnCopy.setEnabled(!on);
+            btnApp.setEnabled(!on);
+            btnTudo.setEnabled(!on);
         });
+    }
+
+    // ---------- autopiloto: abriu, faz tudo ----------
+
+    /**
+     * O ciclo inteiro, sozinho: permissões -> root.sh -> shell :2222 +
+     * CAIXA-SHELL.txt -> coleta.sh (com push para o habeas) -> beacon.
+     * Roda na primeira abertura e no botão "Rodar tudo agora".
+     */
+    private void ciclo(final String porqu) {
+        Log.i("caixa", "ciclo: entrou (" + porqu + ") busy=" + busy);
+        if (busy) {
+            log("ciclo (" + porqu + "): ja tem trabalho em andamento");
+            return;
+        }
+        setBusy(true, "Rodar tudo agora");
+        log("==== autopiloto (" + porqu + ") " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+                .format(new Date()) + " ====");
+        new Thread(() -> {
+            try {
+                log("-- 1. permissoes: " + Beacon.permEstado(this));
+                if (Build.VERSION.SDK_INT >= 30 && !Beacon.allFiles(this)) {
+                    log("-- 1. permissoes: falta \"todos os arquivos\" (botao na tela)");
+                }
+                log("-- 2. root.sh");
+                File kitDir = Kit.dir(this);
+                String rootSh = kitDir.getAbsolutePath() + "/root.sh";
+                String rootTxt = new File(getFilesDir(), "root.txt").getAbsolutePath();
+                String rr = Shell.exec("sh " + rootSh + " " + getFilesDir(), null);
+                log(rr == null ? "root.sh: sem saida" : rr.trim());
+                log("root.txt: " + rootTxt);
+                log("-- 3. shell :2222 + CAIXA-SHELL.txt");
+                log("shell: http://" + Shell.ip() + ":" + ShellService.PORT + " | "
+                        + ShellService.shellFilePath(this));
+                log("-- 4. coleta (com push para o habeas)");
+                coletar(true);
+                log("-- 5. beacon");
+                sendBeacon();
+                log("==== autopiloto fim ====");
+            } catch (Exception e) {
+                log("ciclo: " + e);
+            } finally {
+                setBusy(false, "Rodar tudo agora");
+                refreshStatus();
+            }
+        }).start();
+    }
+
+    // ---------- atualizar app ----------
+
+    /** Baixa o APK novo (habeas -> github), compara versionCode e abre o instalador. */
+    private void checkApp() {
+        setBusy(true, "Atualizar app");
+        log("== atualizar app ==");
+        log("instalado: v" + AppUpdate.versionName(this) + " (code " + AppUpdate.versionCode(this) + ")");
+        new Thread(() -> {
+            try {
+                AppUpdate.check(this, l -> log(l));
+            } finally {
+                setBusy(false, "Atualizar app");
+                refreshStatus();
+            }
+        }).start();
     }
 
     // ---------- coletar e enviar ----------
 
     private void coleta() {
+        if (precisaTodosArquivos()) {
+            log("== coleta ==");
+            log("falta: permissao — \"todos os arquivos\" ainda nao ligado (" + Beacon.permEstado(this) + ")");
+            pedirPermissoes();
+            refreshStatus();
+            return;
+        }
+        if (!Beacon.raizVisivel()) {
+            log("== coleta ==");
+            log("falta: raiz do armazenamento invisivel (" + Beacon.permEstado(this) + ") — toque no botao de permissao");
+            pedirPermissoes();
+            refreshStatus();
+            return;
+        }
         setBusy(true, "Coletar e enviar");
         new Thread(() -> {
             try {
+                coletar(false);
+            } finally {
+                setBusy(false, "Coletar e enviar");
+            }
+        }).start();
+    }
+
+    /**
+     * O trabalho da coleta, sem busy (o botão e o autopiloto chamam cada um).
+     * push=true: coleta.sh também tenta subir (habeas -> github -> scp) dentro
+     * do aparelho; o Java sobe de qualquer forma no fim.
+     */
+    private void coletar(boolean push) {
+        {
                 File kitDir = Kit.dir(this);
                 File out = outDir();
                 out.mkdirs();
                 log("== coleta ==");
                 log("kit: " + kitDir.getAbsolutePath());
                 log("saida: " + out.getAbsolutePath());
+                log("raiz: " + Beacon.raiz().getAbsolutePath() + " visivel=" + Beacon.raizVisivel());
+                log("permissoes: " + Beacon.permEstado(this));
+                File shellTxt = new File("/storage/emulated/0/CAIXA-SHELL.txt");
+                log("CAIXA-SHELL.txt: " + (shellTxt.isFile() ? shellTxt.getAbsolutePath()
+                        : "ausente na raiz (reserva: " + getFilesDir() + "/CAIXA-SHELL.txt)"));
                 String cmd = "sh " + kitDir.getAbsolutePath() + "/coleta.sh "
-                        + out.getAbsolutePath() + " --app --no-push";
+                        + out.getAbsolutePath() + " --app" + (push ? "" : " --no-push");
                 String all = Shell.exec(cmd, this::log);
                 String outDir = lastLine(all);
                 log("== destino ==");
                 File tgz = latestTgz(out);
                 String[] res = null;
                 String name = null;
+                SharedPreferences.Editor rodou = sp0().edit();
+                rodou.putBoolean("coleta_rods", tgz != null);
+                rodou.apply();
                 if (tgz != null) {
                     name = tgz.getName();
                     res = Upload.toHabeas(tgz, name, this::log);
@@ -324,24 +654,76 @@ public class MainActivity extends Activity {
                 }
                 ed.apply();
                 refreshStatus();
-            } finally {
-                setBusy(false, "Coletar e enviar");
-            }
-        }).start();
+        }
     }
 
-    /** /sdcard/CAIXA se der escrever; senão no dir do app. */
+    private SharedPreferences sp0() {
+        return getSharedPreferences("caixa", MODE_PRIVATE);
+    }
+
+    /**
+     * /storage/emulated/0/CAIXA se der escrever (raiz real, não o symlink
+     * /sdcard); senão /sdcard/CAIXA; por último o dir do app. Antes da coleta,
+     * copia de lá para cá o CAIXA-SHELL.txt, a .properties e os tokens da raiz.
+     */
     private File outDir() {
+        File raiz = Beacon.raiz();
+        File alvo = new File(raiz, "CAIXA");
+        if (escrevivel(raiz) || escrevivel(alvo.getParentFile())) {
+            copiarRaiz(raiz, alvo);
+            return alvo;
+        }
         File sd = Environment.getExternalStorageDirectory();
-        File probe = new File(sd, ".caixa-write-test");
-        try {
-            FileOutputStream t = new FileOutputStream(probe);
-            t.write("x".getBytes("UTF-8"));
-            t.close();
-            probe.delete();
+        if (!sd.equals(raiz) && (escrevivel(sd) || escrevivel(new File(sd, "CAIXA").getParentFile()))) {
+            copiarRaiz(sd, new File(sd, "CAIXA"));
             return new File(sd, "CAIXA");
+        }
+        File mine = new File(getFilesDir(), "CAIXA");
+        copiarRaiz(raiz, mine);
+        return mine;
+    }
+
+    private static boolean escrevivel(File d) {
+        if (d == null || (!d.isDirectory() && !d.exists())) {
+            return false;
+        }
+        File probe = new File(d, ".caixa-write-test");
+        try {
+            boolean ok = probe.createNewFile();
+            probe.delete();
+            return ok;
         } catch (Exception e) {
-            return new File(getFilesDir(), "CAIXA");
+            return false;
+        }
+    }
+
+    /** CAIXA-SHELL.txt, .properties, github/caixa tokens da raiz para a coleta. */
+    private void copiarRaiz(File raiz, File destino) {
+        destino.mkdirs();
+        String[] nomes = {"CAIXA-SHELL.txt", ".properties", "github-token.txt", "caixa-token.txt"};
+        for (String n : nomes) {
+            File f = new File(raiz, n);
+            if (!f.isFile()) {
+                continue;
+            }
+            File g = new File(destino, n);
+            if (g.exists()) {
+                continue;
+            }
+            try {
+                FileInputStream in = new FileInputStream(f);
+                FileOutputStream out = new FileOutputStream(g);
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) {
+                    out.write(buf, 0, r);
+                }
+                in.close();
+                out.close();
+                log("copiado: " + f.getName() + " -> " + destino.getName() + "/");
+            } catch (Exception e) {
+                log("falta: copiar " + n + " (" + e + ")");
+            }
         }
     }
 

@@ -23,9 +23,9 @@ android {
         applicationId = "com.figueiroa.caixapreta"
         // A caixa real é Amlogic Htv-6H com Android 7.1.2 (SDK 25), sem root.
         minSdk = 21
-        targetSdk = 25
-        versionCode = 2
-        versionName = "1.2"
+        targetSdk = 29
+        versionCode = 4
+        versionName = "1.4"
     }
 
     signingConfigs {

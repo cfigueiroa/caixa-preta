@@ -22,6 +22,7 @@ arquivos. Cada passo termina em `ok` ou numa linha `falta:` no `00-log.txt`.
 | `auto.sh` | no aparelho: dispara a coleta quando o `CAIXA` é plugado |
 | `caixa-udev.rules` | regra udev do rótulo `CAIXA` |
 | `ssl-hook.js` | grava o que o app fala na rede (`--frida`) |
+| `root.sh` | tenta root (`su 0`, `su -c`) e com ele libera DUMP/WRITE_SECURE_SETTINGS/SET_ACTIVITY_WATCHER; grava `root.txt` (ROOT=0/1) |
 | `apk/` | pacotes do app (.apk) que a coleta usa; pode não existir |
 
 ## Se faltar comando

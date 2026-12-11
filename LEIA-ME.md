@@ -65,6 +65,9 @@ apague o `CAIXA-PRONTO.txt` e replugue.
   `pm path`, rede, `uname`, os-release, `df`, `free`, `ps`, `docker ps`, `adb version`.
 - Pacotes do app (`.apk`) dos alvos, `MANIFESTO.txt` (lista de arquivos com
   somas: sha256 → shasum → md5) e `CAIXA_<data>.tar.gz`.
+- Root: `sh root.sh` testa `su 0`/`su -c` e, com root, dá os `pm grant` que
+  destravam `dumpsys`/`settings`/`monkey`; o resultado vai em `root.txt`.
+  O app do kit (abaixo) roda o `root.sh` sozinho na abertura.
 - Opções: `--no-push` (fica só no pendrive), `--token=X` (github),
   `--url=X`/`--hc-token=X` (habeas), `--scp=user@host:` (scp), `--app`
   (abre o app 20 s antes), `--frida` (também grava o que o app fala na rede:

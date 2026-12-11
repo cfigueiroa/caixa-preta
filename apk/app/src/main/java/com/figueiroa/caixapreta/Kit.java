@@ -1,6 +1,7 @@
 package com.figueiroa.caixapreta;
 
 import android.content.Context;
+import android.util.Log;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -19,7 +20,7 @@ public final class Kit {
     public static final String REPO = "cfigueiroa/caixa-preta";
     public static final String RAW_BASE = "https://raw.githubusercontent.com/" + REPO + "/main/";
     public static final String HC_BASE = "https://habeas.courses";
-    private static final String[] FILES = {"coleta.sh", "auto.sh", "ssl-hook.js", "VERSION"};
+    private static final String[] FILES = {"coleta.sh", "auto.sh", "ssl-hook.js", "root.sh", "VERSION"};
 
     private Kit() {
     }
@@ -29,13 +30,21 @@ public final class Kit {
         return new File(ctx.getFilesDir(), "kit");
     }
 
-    /** Extrai assets/kit para o dir do kit (só o que faltar). */
+    /**
+     * Extrai assets/kit para o dir do kit (só o que faltar). Se o app mudou de
+     * versão desde a última extração, o kit embutido é mais novo que o
+     * instalado: re-extrai tudo (o "Atualizar kit" do repo é outra coisa).
+     */
     public static void ensure(Context ctx) {
         File d = dir(ctx);
         d.mkdirs();
+        String appVer = appVersion(ctx);
+        String last = ctx.getSharedPreferences("caixa", Context.MODE_PRIVATE)
+                .getString("kit_app_version", "");
+        boolean reextrair = !appVer.isEmpty() && !appVer.equals(last);
         for (String name : FILES) {
             File f = new File(d, name);
-            if (f.exists() && f.length() > 0) {
+            if (!reextrair && f.exists() && f.length() > 0) {
                 continue;
             }
             InputStream in = null;
@@ -54,6 +63,18 @@ public final class Kit {
                 close(in);
                 close(out);
             }
+        }
+        if (reextrair) {
+            ctx.getSharedPreferences("caixa", Context.MODE_PRIVATE).edit()
+                    .putString("kit_app_version", appVer).apply();
+        }
+    }
+
+    private static String appVersion(Context ctx) {
+        try {
+            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -110,6 +131,7 @@ public final class Kit {
 
     /** GET com timeout; corpo se 2xx, senão null. */
     public static String httpGet(String url) {
+        Log.i("caixa", "httpGet: " + url);
         try {
             java.net.HttpURLConnection c =
                     (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
@@ -131,6 +153,7 @@ public final class Kit {
             c.disconnect();
             return code >= 200 && code < 300 ? new String(bos.toByteArray(), "UTF-8") : null;
         } catch (Exception e) {
+            Log.i("caixa", "httpGet: falhou " + url + " (" + e + ")");
             return null;
         }
     }

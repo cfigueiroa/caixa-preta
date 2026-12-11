@@ -53,7 +53,7 @@ put(){ # $1 = nome do arquivo
   chmod +x "$DEST/$1" 2>/dev/null
   echo "  gravado: $DEST/$1 ($(wc -c < "$DEST/$1") bytes, LF)"
 }
-for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js AGENTS.md CLAUDE.md LEIA-ME.md PROMPT.md README.md; do put "$f"; done
+for f in coleta.sh auto.sh caixa-udev.rules ssl-hook.js root.sh AGENTS.md CLAUDE.md LEIA-ME.md PROMPT.md README.md; do put "$f"; done
 
 # 4. token do GitHub (gh auth token) — fallback se habeas e scp falharem
 if command -v gh >/dev/null 2>&1; then

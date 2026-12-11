@@ -8,11 +8,14 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        />
+    <!-- API 30+: "todos os arquivos" (o app pede em tempo de execução, ver MainActivity). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- Shell HTTP na porta 2222: serviço em primeiro plano com notificação. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- "Atualizar app": abrir o instalador do APK baixado (API 26+ pede em tempo de execução). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="true"
@@ -38,6 +41,17 @@
         <service
             android:name=".ShellService"
             android:exported="false" />
+
+        <!-- APK baixado no cache -> uri para o instalador ("Atualizar app"). -->
+        <provider
+            android:name=".FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

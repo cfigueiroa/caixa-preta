@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
+import android.util.Log;
 import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,7 +25,8 @@ public final class Shell {
     /** Teto de saída para uma tela não crescer sem limite. */
     private static final int MAX_CHARS = 400_000;
 
-    private static final String[] SU_PROBES = {"su 0 id", "su -c id", "su id"};
+    private static final String[] SU_PROBES = {"su 0 id", "su -c id", "su id",
+            "su 0 sh -c id", "su -c 'id'", "su 0 /system/bin/id"};
 
     private static volatile Boolean root;
 
@@ -67,11 +69,13 @@ public final class Shell {
         boolean ok = false;
         for (String probe : SU_PROBES) {
             String out = exec(probe, null);
+            Log.i("caixa", "root probe: " + probe + " -> " + (out == null ? "null" : out.trim().replaceAll("\\s+", " ")));
             if (out != null && out.contains("uid=0")) {
                 ok = true;
                 break;
             }
         }
+        Log.i("caixa", "root: " + (ok ? "sim" : "nao"));
         root = ok;
         return ok;
     }
@@ -94,6 +98,7 @@ public final class Shell {
 
     /** Como {@link #run(String, Out)}, mas com o argv pronto (o `su -c` já vem montado). */
     public static String run(String[] argv, Out out) {
+        Log.i("caixa", "run: " + argv[0] + " " + (argv.length > 2 ? argv[2] : ""));
         StringBuilder sb = new StringBuilder();
         Process p = null;
         try {
